@@ -1,0 +1,68 @@
+{
+  "company": {
+    "legal_name": "Shashvat Jewels Pvt Ltd",
+    "brand_names": ["Shashvat Jewels", "Classic Grown Jewelry", "Classic Grown Diamonds"],
+    "websites": ["https://shashvatjewels.com", "https://classicgrowndiamonds.com"],
+    "udyam_msme_no": "GJ220025343",
+    "heritage": "3rd-generation diamond cutting factory and jewelry manufacturer in Surat, India.",
+    "global_offices": ["Surat, India", "New York, USA", "Antwerp, Belgium", "Hong Kong"],
+    "surat_addresses": [
+      "Shashvat House, 6/1468, Kansara Sheri, Mahidharpura, Surat - 395003, Gujarat, India",
+      "L 14-18, M 8-12, Gem and Jewellery Park, Gujarat Hira Bourse, Icchapore, Bhatpore, Surat, Gujarat 394510, India"
+    ],
+    "sales_contacts": [
+      {"name": "Munjal", "phone": "+91 6357941909", "email": "munjal@shashvatjewels.com"},
+      {"name": "Jigar", "phone": "+91 6357941926", "email": "jigar@shashvatjewels.com"}
+    ],
+    "general_emails": ["sales@classicgrowndiamonds.com", "sales@shasvatJewels.com"],
+    "us_support_phone": "+1-212-221-3667",
+    "business_types_served": ["Wholesaler", "Dealer", "Retailer", "Manufacturer", "Individual"],
+    "retail_network": "Over 1000 retail partners across the United States plus B2B and retail in India."
+  },
+  "diamond_and_metal_specs": {
+    "labs": ["GIA", "IGI", "HRD", "AGS"],
+    "ethical_sourcing": "Kimberley Process compliant; specializes in lab-grown (CVD) and certified natural diamonds.",
+    "diamond_shapes": ["Round", "Princess", "Oval", "Marquise", "Pear", "Cushion", "Emerald", "Asscher", "Radiant", "Heart"],
+    "diamond_colors": ["D", "E", "F", "G", "H", "I", "J", "K", "L", "M"],
+    "diamond_clarities": ["IF", "VVS1", "VVS2", "VS1", "VS2", "SI1", "SI2", "SI3", "I1", "I2", "I3"],
+    "diamond_cuts": ["EX (Excellent)", "VG (Very Good)", "GD (Good)", "ID (Ideal)", "FR (Fair)"],
+    "metals": [
+      "10K Rose Gold", "10K White Gold", "10K Yellow Gold", "10K Two Tone Gold",
+      "14K Rose Gold", "14K White Gold", "14K Yellow Gold", "14K Two Tone Gold",
+      "18K Rose Gold", "18K White Gold", "18K Yellow Gold", "18K Two Tone Gold",
+      "22K BIS 916 Hallmarked Gold", "24K Pure Gold", "950 Platinum", "925 Silver"
+    ],
+    "accent_gemstones": ["White Diamond", "Black Diamond", "Blue Sapphire", "Pink Sapphire", "Orange Sapphire", "Red Ruby", "Green Emerald", "Ice Blue Topaz", "Violac Topaz", "Poppy Topaz"]
+  },
+  "categories": {
+    "Engagement Rings": ["Side Stone", "Vintage", "Three Stone", "Halo", "Solitaire", "Channel Set", "Prong", "Bezel", "Pave", "Tension"],
+    "Earrings": ["Drop Earrings", "Solitaire Earrings", "Halo Earrings", "Cluster Earrings", "Hoops Earrings", "Stud Earrings"],
+    "Pendants & Necklaces": ["Cluster", "Cross", "Three Stone", "Heart", "Fashion", "Solitaire", "Halo", "Tennis Necklace", "Bridal Necklace"],
+    "Diamond Bands / Stackable Rings": ["Color Stone", "Prong", "Channel", "Fancy", "Eternity Band", "Bezel", "Stackable", "Anniversary"],
+    "Bracelets": ["Tennis Bracelet", "Cluster Bracelet", "Fashion Bracelet", "Gold Bangles / Kadas"],
+    "Custom Jewellery": ["Design Your Own (Start With A Diamond or Start With A Setting)", "Custom CAD to Finished Jewellery in 7-10 days", "Ring Size Chart across India, US, UK, EU"]
+  },
+  "website_featured_products": [
+    {"sku": "SJR54547E2CTRD", "name": "14K White Gold Natural / Lab-Grown Diamond Engagement Ring 2.87 ctw", "category": "Engagement Rings", "metal": "14K White Gold", "carat_weight": "2.87 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-lab-grown-diamond-engagement-ring-2.87-ctw-sjr54547e2ctrd-r4862-s"},
+    {"sku": "SJR54547E1.5CTRD", "name": "14K White Gold Diamond Engagement Ring 2.36 ctw", "category": "Engagement Rings", "metal": "14K White Gold", "carat_weight": "2.36 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-lab-grown-diamond-engagement-ring-2.36-ctw-sjr54547e1.5ctrd-r4859-s"},
+    {"sku": "SJR54547E1CTRD", "name": "14K White Gold Diamond Engagement Ring 1.83 ctw", "category": "Engagement Rings", "metal": "14K White Gold", "carat_weight": "1.83 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-lab-grown-diamond-engagement-ring-1.83-ctw-sjr54547e1ctrd-r4856-s"},
+    {"sku": "SJR567552CT", "name": "14K White Gold Diamond Engagement Ring 2 ctw", "category": "Engagement Rings", "metal": "14K White Gold", "carat_weight": "2.00 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-lab-grown-diamond-engagement-ring-2-ctw-sjr567552ct-r4802-s"},
+    {"sku": "SJE32043", "name": "14K White Gold Diamond Cluster Earrings 1.28 ctw", "category": "Earrings", "metal": "14K White Gold", "carat_weight": "1.28 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-lab-grown-diamond-cluster-earrings-1.28-ctw-sje32043-e1459-s"},
+    {"sku": "SJE32044", "name": "14K White Gold Round Cut Diamond Drop Earrings 0.30 ctw", "category": "Earrings", "metal": "14K White Gold", "carat_weight": "0.30 ctw", "url": "https://shashvatjewels.com/product-detail/14k-wg-round-cut-lab-grown-diamond-drop-earrings-0.30-ctw-sje32044-e1435-s"},
+    {"sku": "SJE31149B", "name": "14K White Gold Diamond Four Prong Stud Earrings 0.25 ctw", "category": "Earrings", "metal": "14K White Gold", "carat_weight": "0.25 ctw", "url": "https://shashvatjewels.com/fineproduct-detail/14k-white-gold-lab-grown-diamond-four-prong-stud-earrings-0.25-ctw-sje31149b-e1001"},
+    {"sku": "SJE31854F", "name": "14K White Gold 3 Prong Martini Round Diamond Stud Earrings 0.25 ctw", "category": "Earrings", "metal": "14K White Gold", "carat_weight": "0.25 ctw", "url": "https://shashvatjewels.com/fineproduct-detail/14k-wg-3-prong-martini-round-lab-grown-diamond-stud-earrings-0.25-ctw-sje31854f-e1031"},
+    {"sku": "SJN08020A", "name": "14K White Gold Diamond Necklace 24.13 ctw", "category": "Pendants & Necklaces", "metal": "14K White Gold", "carat_weight": "24.13 ctw"},
+    {"sku": "SJN08019", "name": "14K White Gold Diamond Necklace 11.39 ctw", "category": "Pendants & Necklaces", "metal": "14K White Gold", "carat_weight": "11.39 ctw"},
+    {"sku": "SJP31758", "name": "14K White Gold Diamond Pendant 0.50 ctw", "category": "Pendants & Necklaces", "metal": "14K White Gold", "carat_weight": "0.50 ctw"},
+    {"sku": "SJP31758A", "name": "14K White Gold Diamond Pendant 0.83 ctw", "category": "Pendants & Necklaces", "metal": "14K White Gold", "carat_weight": "0.83 ctw"},
+    {"sku": "SJBR11290C", "name": "14K White Gold 7.84 ct. tw. Diamond Tennis Bracelet", "category": "Bracelets", "metal": "14K White Gold", "carat_weight": "7.84 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-7.84-ct.-tw.-lab-grown-diamond-tennis-bracelet-sjbr11290c-b1260-s"},
+    {"sku": "SJBR20041", "name": "14K White Gold Round Cut 0.40 ct. tw. White Diamond Bracelet", "category": "Bracelets", "metal": "14K White Gold", "carat_weight": "0.40 ctw", "url": "https://shashvatjewels.com/product-detail/14k-wg-round-cut-0.40-ct.-tw.-white-lab-grown-diamond-bracelet-sjbr20041-b1311-s"},
+    {"sku": "SJBR20049", "name": "14K White Gold 1 ct. tw. White Diamond Bracelet", "category": "Bracelets", "metal": "14K White Gold", "carat_weight": "1.00 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-1-ct.-tw.-white-lab-grown-diamond-bracelet-sjbr20049-b1242-s"},
+    {"sku": "SJBR11290G", "name": "14K White Gold 18 ct. tw. Diamond Bracelet", "category": "Bracelets", "metal": "14K White Gold", "carat_weight": "18.00 ctw", "url": "https://shashvatjewels.com/product-detail/14k-white-gold-18-ct.-tw.-lab-grown-diamond-bracelet-sjbr11290g-b1278-s"}
+  ],
+  "policies": {
+    "return_policy": "15-day no-questions-asked return or exchange from shipment date for non-customized items in original condition with tags, barcode, and diamond grading certificate (RMA required; missing grading report incurs a $150 replacement fee). Refunds process within 5-15 working days after QA inspection. Custom engraved items, special offers, and sized eternity/alternative metal bands are non-returnable.",
+    "shipping_policy": "All items pass quality control before dispatch. Loose diamonds ship immediately after QC; engagement rings and finished jewelry ship in 1 to 3 weeks depending on production. Shipped via insured carriers (FedEx, UPS, USPS) with signature required on delivery (no P.O. Boxes). Free gift wrap/card available on request.",
+    "local_gold_exchange_and_custom_orders": "100% exchange on gold value at prevailing market rate and full buyback guarantee on certified diamonds as per company policy. Custom CAD jewelry designs and bridal orders fulfilled with 3D preview in 7-10 days."
+  }
+}

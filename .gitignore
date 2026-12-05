@@ -1,0 +1,25 @@
+# Secrets & environment
+!.env.example
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Runtime SQLite databases & generated TTS audio
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+shashvat_direct_agent/audio_cache/
+*.mp3
+*.wav
+
+# Docker runtime volumes & OS artifacts
+docker-data/
+.DS_Store
+Thumbs.db
+config.bat
+node_modules

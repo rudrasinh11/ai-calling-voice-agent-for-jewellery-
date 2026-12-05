@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Shashvat Jewels — Store Admin Daily Rates &amp; Callbacks</title>
+  <style>
+    :root {
+      --bg-light: #faf7f2;
+      --bg-dark: #0f1115;
+      --card-light: #ffffff;
+      --card-dark: #181b22;
+      --text-light: #1e1b18;
+      --text-dark: #f5f2eb;
+      --muted-light: #6b635b;
+      --muted-dark: #a29c92;
+      --border-light: #e2d9c8;
+      --border-dark: #2c313d;
+      --gold-light: #9a6b16;
+      --gold-dark: #e4b85b;
+
+      --bg: var(--bg-light);
+      --card: var(--card-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --border: var(--border-light);
+      --gold: var(--gold-light);
+      color-scheme: light dark;
+      accent-color: var(--gold);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --card: var(--card-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --border: var(--border-dark);
+        --gold: var(--gold-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --card: light-dark(var(--card-light), var(--card-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --gold: light-dark(var(--gold-light), var(--gold-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    .shell { max-width: 1080px; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1.25rem; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
+    h1 { margin: 0; font-size: 1.35rem; color: var(--gold); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 1rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.9rem; }
+    button, .btn-link {
+      cursor: pointer; border: 1px solid var(--border); background: transparent; color: var(--text);
+      padding: 0.45rem 0.85rem; border-radius: 8px; font-weight: 600; font-size: 0.85rem; text-decoration: none;
+    }
+    button.primary { background: var(--gold); color: #14120e; border-color: var(--gold); }
+    input[type="number"] {
+      width: 110px; padding: 0.35rem 0.5rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    }
+
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(460px, 75vh);
+      container-type: inline-size;
+    }
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      text-align: left;
+      font-size: 0.9rem;
+    }
+    caption { text-align: left; font-weight: 700; margin-bottom: 0.6rem; color: var(--gold); }
+    thead th {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--card);
+      border-bottom: 2px solid var(--border);
+      padding: 0.6rem;
+    }
+    tbody th, tbody td {
+      padding: 0.6rem;
+      border-bottom: 1px solid var(--border);
+    }
+    tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--card);
+      font-weight: 600;
+    }
+
+    @container (width < 600px) {
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tr { margin-block-end: 1rem; border: 1px solid var(--border); border-radius: 10px; padding: 0.4rem; }
+      tbody th { position: sticky; inset-block-start: 0; z-index: 2; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div>
+        <h1>Shashvat Jewels &mdash; Live Daily Rates &amp; Callback Admin</h1>
+        <div id="statusMeta" style="font-size:0.85rem;color:var(--muted);">Asia/Kolkata (IST)</div>
+      </div>
+      <a class="btn-link" href="/">&larr; Back to Live Voice Receptionist</a>
+    </header>
+
+    <section class="card">
+      <div class="actions" style="justify-content:space-between;align-items:center;">
+        <div>
+          <strong>Website Database (<a href="https://shashvatjewels.com/" target="_blank">shashvatjewels.com</a>):</strong>
+          <span id="webSyncMeta" style="font-size:0.85rem;color:var(--muted);">Loading...</span>
+        </div>
+        <button id="btnSyncWeb" class="primary" type="button" onclick="syncWebsiteNow()">Sync Live Website Database Now</button>
+      </div>
+      <div style="display:flex;gap:0.5rem;margin-bottom:0.8rem;">
+        <input id="webQuery" type="text" placeholder="Test live catalog search (e.g. R4862-S, bracelet, return policy, ring)..." style="flex:1;padding:0.45rem 0.7rem;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);" />
+        <button type="button" onclick="searchWebsiteCatalog()">Search Catalog</button>
+      </div>
+      <div id="webSearchOut" style="font-size:0.85rem;color:var(--muted);"></div>
+    </section>
+
+    <section class="card">
+      <div class="actions">
+        <button class="primary" type="button" onclick="verifyAll(true)">Verify All Rates for Today (IST)</button>
+        <button type="button" onclick="verifyAll(false)">Mark Rates Unavailable (Test Guardrail)</button>
+        <button type="button" onclick="loadAll()">Refresh Dashboard</button>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="rates-caption" class="table-wrapper">
+        <table>
+          <caption id="rates-caption">Daily Gold &amp; Silver Market Rates (INR)</caption>
+          <thead>
+            <tr>
+              <th>Purity / Metal</th>
+              <th>Rate / Gram (&#8377;)</th>
+              <th>Per 10 Grams</th>
+              <th>Updated (IST)</th>
+              <th>Status</th>
+              <th>Update</th>
+            </tr>
+          </thead>
+          <tbody id="ratesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div tabindex="0" role="region" aria-labelledby="callbacks-caption" class="table-wrapper">
+        <table>
+          <caption id="callbacks-caption">Customer Callback Requests</caption>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Customer Name</th>
+              <th>Contact</th>
+              <th>Requirement</th>
+              <th>Preferred Time</th>
+              <th>Booked At (IST)</th>
+            </tr>
+          </thead>
+          <tbody id="callbacksBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    async function loadAll() {
+      const rr = await fetch("/api/admin/rates");
+      const rd = await rr.json();
+      document.getElementById("statusMeta").textContent =
+        `Timezone: ${rd.timezone} | Today: ${rd.today_ist} | Source: ${rd.source}`;
+
+      const rb = document.getElementById("ratesBody");
+      rb.innerHTML = "";
+      for (const r of rd.rates) {
+        const tr = document.createElement("tr");
+        const inputId = "rate_" + r.metal;
+        tr.innerHTML = `
+          <th>${r.purity}</th>
+          <td><input id="${inputId}" type="number" step="0.5" value="${r.rate_per_gram}" /></td>
+          <td>&#8377;${Number(r.rate_per_10g).toLocaleString("en-IN")}</td>
+          <td>${r.updated_date} ${r.updated_time}</td>
+          <td>${r.is_current_today ? "Verified Today" : "Unverified"}</td>
+          <td><button class="primary" type="button" onclick="saveOne('${r.metal}', '${inputId}')">Save</button></td>
+        `;
+        rb.appendChild(tr);
+      }
+
+      const cr = await fetch("/api/admin/callbacks");
+      const cd = await cr.json();
+      const cb = document.getElementById("callbacksBody");
+      cb.innerHTML = "";
+      if (!cd.callbacks.length) {
+        cb.innerHTML = '<tr><th>&mdash;</th><td colspan="5">No customer callbacks recorded yet.</td></tr>';
+      } else {
+        for (const c of cd.callbacks) {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <th>#${c.id}</th>
+            <td>${c.customer_name}</td>
+            <td>${c.contact_number}</td>
+            <td>${c.requirement}</td>
+            <td>${c.preferred_time}</td>
+            <td>${c.created_at}</td>
+          `;
+          cb.appendChild(tr);
+        }
+      }
+      const wsr = await fetch("/api/admin/website-stats");
+      const wsd = await wsr.json();
+      document.getElementById("webSyncMeta").textContent =
+        `${wsd.products_count} products & ${wsd.pages_count} pages indexed (Last synced: ${wsd.last_synced || "never"})`;
+    }
+
+    async function syncWebsiteNow() {
+      const btn = document.getElementById("btnSyncWeb");
+      btn.disabled = true;
+      btn.textContent = "Syncing shashvatjewels.com...";
+      try {
+        const r = await fetch("/api/admin/sync-website", { method: "POST" });
+        const d = await r.json();
+        alert(`Synced ${d.products_synced} products and ${d.pages_synced} pages from shashvatjewels.com!`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Sync Live Website Database Now";
+        await loadAll();
+      }
+    }
+
+    async function searchWebsiteCatalog() {
+      const q = document.getElementById("webQuery").value.trim();
+      const r = await fetch("/api/admin/website-search?q=" + encodeURIComponent(q));
+      const d = await r.json();
+      const out = document.getElementById("webSearchOut");
+      if (!d.matching_products?.length && !d.matching_pages?.length) {
+        out.textContent = "No matching items found.";
+        return;
+      }
+      out.innerHTML = (d.matching_products || []).map(p =>
+        `<div><strong>[${p.item_code}]</strong> ${p.title} &mdash; <strong>$${Number(p.retail_price_usd).toLocaleString()} USD</strong> (${p.metal}, ${p.approx_metal_weight_grams}g)</div>`
+      ).join("") + (d.matching_pages || []).map(pg =>
+        `<div style="margin-top:0.4rem;"><strong>Page: ${pg.title}</strong>: ${pg.excerpt.slice(0, 220)}...</div>`
+      ).join("");
+    }
+
+    async function saveOne(metal, inputId) {
+      const val = parseFloat(document.getElementById(inputId).value);
+      await fetch("/api/admin/rates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ metal, rate_per_gram: val, is_verified: true }),
+      });
+      await loadAll();
+    }
+
+    async function verifyAll(verified) {
+      await fetch("/api/admin/rates/verify-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verified }),
+      });
+      await loadAll();
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>

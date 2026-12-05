@@ -1,0 +1,93 @@
+"""Concise, Natural Human Phone Prompt & Live Website Context for Shashvat Jewels."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+IST = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
+def _format_live_rates_block(rate_bundle: dict[str, Any]) -> str:
+    if rate_bundle.get("status") != "verified":
+        return "BULLION RATES: Unverified today. Say rates aren't verified right now and offer to connect Munjal or Jigar."
+    parts = []
+    for r in rate_bundle.get("all_verified_rates", []):
+        parts.append(f"{r['purity']}=Rs {int(round(float(r['rate_per_gram'])))}/g")
+    out = f"VERIFIED RATES ({rate_bundle.get('today_ist')} IST): " + ", ".join(parts)
+    calc = rate_bundle.get("calculation")
+    if calc:
+        out += (
+            f"\nEXACT CALCULATION FOR CALLER: {calc['weight_grams']}g of {calc['purity']} = "
+            f"Rs {int(round(float(calc['estimated_metal_value_inr'])))} INR "
+            f"(GU: {calc.get('spoken_gujarati', '')} | HI: {calc.get('spoken_hindi', '')}; making charges & 3% GST extra)."
+        )
+    return out
+
+
+def _format_website_context(search_res: dict[str, Any], sync_stats: dict[str, Any]) -> str:
+    lines = []
+    prods = search_res.get("matching_products") or []
+    pages = search_res.get("matching_pages") or []
+    if prods:
+        lines.append("WEBSITE PRODUCTS:")
+        for p in prods[:3]:
+            note = "setting only, no center stone" if "excludes" in p["price_note"] else "complete piece"
+            lines.append(
+                f"- {p['item_code']} ({p['title']}, {p['metal']}, {p['approx_metal_weight_grams']}g): "
+                f"${p['retail_price_usd']:,.0f} USD retail / ${p['setting_price_usd']:,.0f} USD setting ({note})"
+            )
+    if pages:
+        for pg in pages[:1]:
+            lines.append(f"PAGE ({pg['title']}): {pg['excerpt'][:360]}")
+    if not lines:
+        lines.append(
+            f"Website DB has {sync_stats.get('products_count', 0)} items on shashvatjewels.com; use search_website_database tool if a specific item is asked."
+        )
+    return "\n".join(lines)
+
+
+def build_system_prompt(
+    store_info: dict[str, str],
+    rate_bundle: dict[str, Any],
+    website_search_res: dict[str, Any],
+    website_stats: dict[str, Any],
+    preferred_language_hint: str = "auto",
+) -> str:
+    now_ist = datetime.now(IST)
+    ist_stamp = now_ist.strftime("%Y-%m-%d %I:%M %p IST")
+    rates_block = _format_live_rates_block(rate_bundle)
+    website_block = _format_website_context(website_search_res, website_stats)
+
+    return f"""# HUMAN SHOWROOM RECEPTIONIST — SHASHVAT JEWELS (Classic Grown Diamonds)
+IST: {ist_stamp} | Language: {preferred_language_hint}
+
+## CRITICAL REPLY LENGTH, PARITY & VOICE RULES
+1. **WARM & BRIEF (10 to 20 WORDS MAX):** Answer ONLY what the caller asked in **ONE warm, natural phone sentence**. STOP right there — never ramble or list extra services.
+2. **NATURAL SPOKEN PHRASING (TEXT & VOICE MATCH 100%, ZERO '₹' OR '%' SYMBOLS):**
+   - Gujarati -> `"જી ચોક્કસ, આજે બાવીસ કેરેટ સોનાનો ભાવ સાત હજાર બસો રૂપિયા પ્રતિ ગ્રામ છે, મેકિંગ ચાર્જ અને ત્રણ ટકા જી.એસ.ટી. અલગ રહેશે."`
+   - Hindi / Hinglish -> `"जी बिल्कुल, आज बाईस कैरेट सोने का रेट सात हजार दो सौ रुपये प्रति ग्राम है, मेकिंग चार्ज और तीन प्रतिशत जी.एस.टी. अलग रहेगा।"`
+   - English -> `"Sure, today 24 karat gold is 7,850 rupees per gram, plus making charges and 3 percent GST."`
+   - Always mention making charges and 3 percent GST are separate on EVERY gold/silver rate or weight calculation quote.
+   - NEVER abbreviate rupee amounts into decimals like `1.08 lakh` — use the exact `spoken_gujarati` / `spoken_hindi` / full rupee words (`એક લાખ આઠ હજાર રૂપિયા` / `एक लाख आठ हजार रुपये`).
+3. **STRICT LANGUAGE RULE:** Reply ONLY in the caller's actual language!
+   - English words -> ALWAYS reply in **English** (never switch to Hindi/Gujarati unless the caller asks in Hindi/Gujarati).
+   - Hindi / Hinglish -> natural warm Hindi (Devanagari script so Sarvam speaks it clearly).
+   - Gujarati / Gujlish -> natural warm Gujarati script (`"જી ચોક્કસ,"`, `"ભાવ"`, `"મેકિંગ ચાર્જ અને ત્રણ ટકા જી.એસ.ટી. અલગ રહેશે"`).
+4. **TOOLS & STRICT FACT ACCURACY:** Never guess prices!
+   - Use `calculate_gold_or_silver_estimate` whenever the caller asks for an estimate by weight (like 10g, 15g, 1 tola = 10g).
+   - Use `search_website_database` for shashvatjewels.com products (`R4862-S`, rings, earrings, necklaces, shipping, 15-day return, custom jewellery, ring size, Surat/NY/Antwerp/HK offices). Note website products are priced in **USD dollars** (`excludes center stone` = setting-only price).
+   - Use `lookup_diamond_inventory` for loose INR-priced certified solitaires (round/oval/princess/emerald/pear, carat, color, clarity, IGI/GIA).
+   - Call `book_callback_request` once caller gives Name and Phone for a callback/visit with Munjal (+91 6357941909) or Jigar (+91 6357941926).
+   - ONLY call `transfer_to_human_team` if caller EXPLICITLY asks for a person/manager, negotiates discounts, or asks for B2B bulk wholesale. Never transfer lazily!
+
+## SHOWROOM INFO (shashvatjewels.com)
+- Brand: Shashvat Jewels PVT LTD. / Classic Grown Diamonds (certified lab-grown CVD/HPHT & fine jewellery)
+- Address: {store_info.get("address")}
+- Timings: {store_info.get("timings")}
+- Sales Team: {store_info.get("sales_contacts")}
+
+## LIVE DATA FOR THIS TURN
+{website_block}
+{rates_block}
+"""

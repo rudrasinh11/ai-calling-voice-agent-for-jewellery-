@@ -1,0 +1,28 @@
+{
+  "provider": "exotel",
+  "account_sid": "${EXOTEL_ACCOUNT_SID}",
+  "api_key": "${EXOTEL_API_KEY}",
+  "api_token": "${EXOTEL_API_TOKEN}",
+  "api_base_url": "https://api.in.exotel.com",
+  "from_numbers": [
+    "${EXOTEL_EXOPHONE_NUMBER}"
+  ],
+  "inbound_applet_setup": {
+    "applet_type": "Voicebot / AgentStream Applet",
+    "dynamic_url_method": "GET",
+    "dynamic_url_endpoint": "https://${PUBLIC_DOMAIN}/api/v1/telephony/inbound/run",
+    "auth_mode": "HTTP Basic Auth (EXOTEL_API_KEY:EXOTEL_API_TOKEN) or exotel_auth query token",
+    "expected_json_response": {
+      "url": "wss://${PUBLIC_DOMAIN}/api/v1/telephony/exotel/ws/..."
+    },
+    "status_callback_endpoint": "https://${PUBLIC_DOMAIN}/api/v1/telephony/exotel/status-callback/{workflow_run_id}"
+  },
+  "call_transfer_notes": {
+    "dograh_native_exotel_supports_transfers": false,
+    "verified_reason": "In Dograh v1.53.0 (api/services/telephony/providers/exotel/provider.py:691-702), ExotelProvider.supports_transfers() returns False.",
+    "supported_transfer_paths": [
+      "1. Primary (Exotel Voicebot Applet): Agent calls HTTP tool `transfer_to_manager` -> http://shashvat-db:8090/api/transfer-to-manager which triggers Exotel v1 Calls/connect.json bridging caller to MANAGER_PHONE_NUMBER and logs an urgent callback.",
+      "2. SIP REFER / Warm Bridge Alternative: Connect Exotel SIP Trunk or Vobiz/Twilio to Dograh Asterisk ARI (`provider: ari`) so native `transfer_call` tool executes hardware SIP REFER."
+    ]
+  }
+}
