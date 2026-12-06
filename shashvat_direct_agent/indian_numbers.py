@@ -205,7 +205,7 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = re.sub(r"\bIGI\b", "આઈ.જી.આઈ.", s, flags=re.I)
         s = re.sub(r"\bCVD\b", "સી.વી.ડી.", s, flags=re.I)
         s = re.sub(r"\bUSD\b", "ડોલર", s, flags=re.I)
-        s = re.sub(r"\bબે\s+સો\b", "બસો", s)
+        s = re.sub(r"(?<!\S)બે\s+સો(?!\S)", "બસો", s)
     else:
         s = re.sub(r"(?:\bGST\b|जी\s+एस\s+ટી|जीएसटी|जी\s+एस\s+टी)", gst_w, s, flags=re.I)
         s = re.sub(r"\bGIA\b", "जी.आई.ए.", s, flags=re.I)

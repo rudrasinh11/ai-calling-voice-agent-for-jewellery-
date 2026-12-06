@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+import call_archive
 import db
 import voice_engine
 import website_sync
@@ -115,6 +116,14 @@ class VerifyAllRatesRequest(BaseModel):
     verified: bool
 
 
+class ClientDetailsRequest(BaseModel):
+    caller_name: str = ""
+    caller_phone: str = ""
+    short_address: str = ""
+    requirement: str = ""
+    preferred_time: str = ""
+
+
 @app.get("/health")
 def health() -> dict[str, Any]:
     rates = db.get_all_rates()
@@ -178,6 +187,9 @@ async def start_call() -> dict[str, Any]:
     welcome_file = AUDIO_DIR / "welcome_en.mp3"
     if not welcome_file.exists():
         await voice_engine.synthesize_speech_mp3(OPENING_GREETING_EN, "en", welcome_file)
+    db.upsert_call_session(session_id, language="en")
+    if welcome_file.exists():
+        call_archive.save_turn_audio_segment(session_id, "greeting", "mp3", welcome_file.read_bytes())
     return {
         "session_id": session_id,
         "greeting": OPENING_GREETING_EN,
@@ -197,6 +209,7 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
         user_text=user_text,
         language_hint=req.language_hint,
         caller_phone="webphone",
+        session_id=req.session_id,
     )
     reply = llm_res["reply"]
     lang = llm_res["language"]
@@ -217,6 +230,7 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
                 tts_mode=req.tts_mode,
                 voice_style=req.voice_style,
                 cache_path=AUDIO_DIR / f"{clip_id}.mp3",
+                on_complete=lambda b, sid=req.session_id: call_archive.save_turn_audio_segment(sid, "agent", "mp3", b),
             )
         )
         audio_url = f"/api/tts/stream/{clip_id}"
@@ -232,6 +246,7 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
         stt_ms=0,
         llm_ms=llm_res["llm_ms"],
         tts_ms=0,
+        agent_audio=audio_url or "",
     )
 
     return {
@@ -265,6 +280,7 @@ async def call_voice_turn(
     if not transcript or len(transcript.strip()) < 2:
         return {"status": "ignored", "reason": "empty_transcript"}
 
+    caller_seg = call_archive.save_turn_audio_segment(session_id, "caller", "wav", raw_bytes)
     effective_hint = detected_lang if language_hint == "auto" else language_hint
     history = CALL_SESSIONS[session_id]
     llm_res = voice_engine.generate_reply(
@@ -272,6 +288,7 @@ async def call_voice_turn(
         user_text=transcript,
         language_hint=effective_hint,
         caller_phone="webphone-mic",
+        session_id=session_id,
     )
     reply = llm_res["reply"]
     out_lang = llm_res["language"]
@@ -290,6 +307,7 @@ async def call_voice_turn(
             tts_mode=tts_mode,
             voice_style=voice_style,
             cache_path=AUDIO_DIR / f"{clip_id}.mp3",
+            on_complete=lambda b, sid=session_id: call_archive.save_turn_audio_segment(sid, "agent", "mp3", b),
         )
     )
     total_ms = int((time.perf_counter() - t_total) * 1000)
@@ -305,6 +323,8 @@ async def call_voice_turn(
         stt_ms=stt_ms,
         llm_ms=llm_res["llm_ms"],
         tts_ms=0,
+        caller_audio=f"/api/calls/{session_id}/segment/{caller_seg}" if caller_seg else "",
+        agent_audio=f"/api/tts/stream/{clip_id}",
     )
 
     return {
@@ -349,6 +369,66 @@ def admin_callbacks() -> dict[str, Any]:
 @app.get("/api/admin/logs")
 def admin_logs() -> dict[str, Any]:
     return {"logs": db.list_call_logs(limit=50)}
+
+
+@app.get("/api/admin/calls")
+def admin_calls() -> dict[str, Any]:
+    calls = db.list_call_sessions_with_turns(limit=50)
+    for c in calls:
+        sid = c["session_id"]
+        c["recording_url"] = f"/api/calls/{sid}/recording.mp3"
+        c["transcript_pdf_url"] = f"/api/calls/{sid}/transcript.pdf"
+    return {"calls": calls}
+
+
+@app.post("/api/admin/calls/{session_id}")
+def admin_update_call_client(session_id: str, req: ClientDetailsRequest) -> dict[str, Any]:
+    updated = db.upsert_call_session(
+        session_id,
+        caller_name=req.caller_name,
+        caller_phone=req.caller_phone,
+        short_address=req.short_address,
+        requirement=req.requirement,
+        preferred_time=req.preferred_time or None,
+    )
+    return {"status": "updated", "call": updated}
+
+
+@app.post("/api/calls/{session_id}/end")
+async def finalize_and_sync_call(session_id: str) -> dict[str, Any]:
+    return await asyncio.to_thread(call_archive.sync_call_to_google_sheet, session_id)
+
+
+@app.get("/api/calls/{session_id}/recording.mp3")
+async def get_call_recording(session_id: str) -> Response:
+    rec_path = await asyncio.to_thread(call_archive.build_full_call_recording_mp3, session_id)
+    if not rec_path or not rec_path.exists():
+        raise HTTPException(status_code=404, detail="No audio turns recorded for this call yet")
+    return FileResponse(rec_path, media_type="audio/mpeg", filename=f"shashvat_call_{session_id}.mp3")
+
+
+@app.get("/api/calls/{session_id}/transcript.pdf")
+async def get_call_transcript_pdf(session_id: str, download: int = Query(default=0)) -> Response:
+    pdf_path = await asyncio.to_thread(call_archive.build_call_transcript_pdf, session_id)
+    if not pdf_path or not pdf_path.exists():
+        raise HTTPException(status_code=404, detail="Call transcript not found")
+    headers = (
+        {"Content-Disposition": f'attachment; filename="shashvat_transcript_{session_id}.pdf"'}
+        if download
+        else {"Content-Disposition": f'inline; filename="shashvat_transcript_{session_id}.pdf"'}
+    )
+    return FileResponse(pdf_path, media_type="application/pdf", headers=headers)
+
+
+@app.get("/api/calls/{session_id}/segment/{filename}")
+def get_call_turn_segment(session_id: str, filename: str) -> Response:
+    safe_sid = call_archive._safe_id(session_id)
+    safe_fn = os.path.basename(filename)
+    target = call_archive.CALLS_SEGMENTS_DIR / safe_sid / safe_fn
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Audio segment not found")
+    mime = "audio/wav" if target.suffix.lower() == ".wav" else "audio/mpeg"
+    return FileResponse(target, media_type=mime)
 
 
 @app.get("/api/admin/website-stats")

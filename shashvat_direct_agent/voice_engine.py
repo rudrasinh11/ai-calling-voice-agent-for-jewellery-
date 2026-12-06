@@ -130,6 +130,7 @@ ACTION_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "properties": {
                     "customer_name": {"type": "string"},
                     "contact_number": {"type": "string"},
+                    "short_address": {"type": "string", "description": "Short address, area, or city of client"},
                     "requirement": {"type": "string"},
                     "preferred_time": {"type": "string"},
                     "notes": {"type": "string"},
@@ -363,7 +364,9 @@ def transcribe_audio_bytes(
     return text, lang_code, int((time.perf_counter() - t0) * 1000), "groq"
 
 
-def _execute_tool(name: str, args: dict[str, Any], language: str, caller_phone: str) -> tuple[str, str]:
+def _execute_tool(
+    name: str, args: dict[str, Any], language: str, caller_phone: str, session_id: str = ""
+) -> tuple[str, str]:
     action = "CONTINUE"
     if name == "search_website_database":
         res = website_sync.search_website_database(str(args.get("query", "") or ""), limit=3)
@@ -402,6 +405,8 @@ def _execute_tool(name: str, args: dict[str, Any], language: str, caller_phone: 
             preferred_time=str(args.get("preferred_time", "During store hours")),
             notes=str(args.get("notes", "")),
             language=language,
+            session_id=session_id,
+            short_address=str(args.get("short_address", "") or args.get("address", "") or ""),
         )
         return json.dumps(res, ensure_ascii=False), "MEETING_OR_CALLBACK_BOOKED"
 
@@ -433,6 +438,7 @@ def generate_reply(
     user_text: str,
     language_hint: str = "auto",
     caller_phone: str = "webphone",
+    session_id: str = "",
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     detected_lang = detect_language_code(user_text) if language_hint == "auto" else language_hint
@@ -487,13 +493,30 @@ def generate_reply(
                 clean_msgs.append({"role": role, "content": m.get("content") or ""})
         return clean_msgs
 
+    def _is_degenerate_reply(text: str) -> bool:
+        s = (text or "").strip()
+        if not s:
+            return True
+        # Catch token-collapse loops like '...... Oops! Sorry ... We ... We ...'
+        if len(re.findall(r"\.\.+", s)) >= 3 or s.count(".") > max(10, int(len(s) * 0.2)):
+            return True
+        if re.search(r"(\b\w{1,8}\b)(?:[\s.,…!?;:]+\1){3,}", s, flags=re.I):
+            return True
+        non_space = re.sub(r"\s+", "", s)
+        if non_space:
+            alpha_num = sum(ch.isalnum() or "\u0900" <= ch <= "\u0AFF" for ch in non_space)
+            if alpha_num / len(non_space) < 0.35:
+                return True
+        return False
+
     def _valid_completion(comp) -> bool:
         m0 = comp.choices[0].message if comp and getattr(comp, "choices", None) else None
         if not m0:
             return False
         if getattr(m0, "tool_calls", None):
             return True
-        return bool((m0.content or "").strip())
+        content = (m0.content or "").strip()
+        return bool(content) and not _is_degenerate_reply(content)
 
     def _call_llm(req_messages: list[dict[str, Any]]):
         last_err: Exception | None = None
@@ -506,14 +529,19 @@ def generate_reply(
                         "tools": ACTION_TOOLS_SCHEMA,
                         "tool_choice": "auto",
                         "temperature": 0.25,
+                        "frequency_penalty": 0.35,
                         "max_tokens": 512,
                     }
                     if "gpt-oss" in m:
                         kwargs["reasoning_effort"] = "low"
-                    comp = groq_client.chat.completions.create(**kwargs)
+                    try:
+                        comp = groq_client.chat.completions.create(**kwargs)
+                    except Exception:
+                        kwargs.pop("frequency_penalty", None)
+                        comp = groq_client.chat.completions.create(**kwargs)
                     if _valid_completion(comp):
                         return comp
-                    last_err = RuntimeError(f"{m} returned empty completion")
+                    last_err = RuntimeError(f"{m} returned empty/degenerate completion")
                 except Exception as exc:
                     last_err = exc
         if gemini_client:
@@ -545,7 +573,7 @@ def generate_reply(
 
     reply_text = ""
     try:
-        for _ in range(2):
+        for _ in range(3):
             completion = _call_llm(messages)
             msg = completion.choices[0].message
             tool_calls = getattr(msg, "tool_calls", None)
@@ -574,14 +602,18 @@ def generate_reply(
                     fn_args = json.loads(tc.function.arguments or "{}")
                 except Exception:
                     fn_args = {}
-                tool_result, act = _execute_tool(fn_name, fn_args, detected_lang, caller_phone)
+                tool_result, act = _execute_tool(fn_name, fn_args, detected_lang, caller_phone, session_id=session_id)
                 if act != "CONTINUE":
                     final_action = act
                 messages.append(
                     {"role": "tool", "tool_call_id": tc.id, "name": fn_name, "content": tool_result}
                 )
         else:
-            reply_text = "Sure, let me connect you with Munjal or Jigar from our team."
+            reply_text = (
+                "Your appointment details are updated and saved. Our team will reach out to you shortly."
+                if final_action == "MEETING_OR_CALLBACK_BOOKED"
+                else "Sure, let me connect you with Munjal or Jigar from our team."
+            )
     except Exception as exc:
         print(f"[llm] fallback after error: {exc}")
         if final_action == "MEETING_OR_CALLBACK_BOOKED":
@@ -591,6 +623,12 @@ def generate_reply(
 
     reply_no_think = re.sub(r"<think>.*?</think>", "", reply_text, flags=re.S)
     reply_clean = re.sub(r"[*_`#]+", "", reply_no_think).strip()
+    if _is_degenerate_reply(reply_clean):
+        reply_clean = (
+            "Your appointment details are updated and saved. Our team will reach out to you shortly."
+            if final_action == "MEETING_OR_CALLBACK_BOOKED"
+            else "Sure, let me connect you with Munjal or Jigar from Shashvat Jewels."
+        )
     reply_lang = detect_language_code(reply_clean, detected_lang)
     # Humanize ₹, %, karats, and Indian numbers into authentic desi spoken words
     # so the visible chat bubble AND Sarvam spoken audio match 100% identically.
@@ -834,6 +872,7 @@ async def produce_tts_to_queue(
     tts_mode: str = "sarvam",
     voice_style: str = "female",
     cache_path: Path | None = None,
+    on_complete: Any = None,
 ) -> None:
     """Produce audio chunks eagerly using parallel Sarvam Bulbul v3 phrases, Edge-TTS, or Fast Cloud."""
     collected: list[bytes] = []
@@ -884,12 +923,19 @@ async def produce_tts_to_queue(
         print(f"[tts] stream error: {exc}")
     finally:
         await queue.put(None)
-        if cache_path is not None and collected:
-            try:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_bytes(b"".join(collected))
-            except Exception:
-                pass
+        if collected:
+            merged = b"".join(collected)
+            if cache_path is not None:
+                try:
+                    cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    cache_path.write_bytes(merged)
+                except Exception:
+                    pass
+            if on_complete is not None:
+                try:
+                    on_complete(merged)
+                except Exception:
+                    pass
 
 
 async def stream_from_queue(queue: asyncio.Queue[bytes | None]) -> AsyncIterator[bytes]:

@@ -113,8 +113,38 @@ function doGet(e) {
   }
 }
 
+function getOrCreateArchiveFolder_() {
+  var folderName = "Shashvat_Call_Archive";
+  var it = DriveApp.getFoldersByName(folderName);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(folderName);
+}
+
+function saveBase64ToDrive_(filename, mimeType, b64Data) {
+  if (!b64Data) return "";
+  var folder = getOrCreateArchiveFolder_();
+  var existing = folder.getFilesByName(filename);
+  while (existing.hasNext()) {
+    existing.next().setTrashed(true);
+  }
+  var blob = Utilities.newBlob(Utilities.base64Decode(b64Data), mimeType, filename);
+  var file = folder.createFile(blob);
+  return file.getUrl();
+}
+
+function findRowBySessionId_(sheet, sessionId) {
+  if (!sessionId || sheet.getLastRow() < 2) return -1;
+  var vals = sheet.getRange(2, 2, sheet.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < vals.length; i++) {
+    if (String(vals[i][0]).trim() === String(sessionId).trim()) {
+      return i + 2;
+    }
+  }
+  return -1;
+}
+
 /**
- * POST endpoint: appends post-call logs into `Call_Logs` or updates daily rates.
+ * POST endpoint: stores full client call records (Name, Phone, Short Address, Recording, PDF Transcript, Chat Log)
+ * in `Call_Logs` and uploads MP3/PDF files into Google Drive folder `Shashvat_Call_Archive`.
  */
 function doPost(e) {
   try {
@@ -128,43 +158,65 @@ function doPost(e) {
     }
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var action = String(body.action || "log_call");
+    var action = String(body.action || "save_call_record");
 
-    if (action === "log_call") {
+    if (action === "save_call_record" || action === "log_call") {
       var logSheet = ss.getSheetByName(SHEET_CALL_LOGS) || ss.insertSheet(SHEET_CALL_LOGS);
       if (logSheet.getLastRow() === 0) {
         logSheet.appendRow([
-          "Timestamp",
-          "Call_ID",
-          "Caller_Phone",
+          "Timestamp_IST",
+          "Session_ID",
+          "Client_Name",
+          "Contact_Number",
+          "Short_Address",
+          "Requirement",
+          "Preferred_Time",
           "Language",
-          "Customer_Name",
-          "Inquired_Specs",
-          "Quoted_Price_INR",
-          "Action_Taken",
-          "Duration_Sec",
-          "Transcript_URL",
-          "Transcript_Summary"
+          "Outcome",
+          "Recording_Link",
+          "Transcript_PDF_Link",
+          "Full_Chat_Transcript"
         ]);
       }
 
-      logSheet.appendRow([
-        new Date().toISOString(),
-        body.call_id || "",
-        body.caller_phone || "",
-        body.language || "unknown",
-        body.customer_name || "",
-        typeof body.inquired_specs === "string"
-          ? body.inquired_specs
-          : JSON.stringify(body.inquired_specs || {}),
-        body.quoted_price_inr || "",
-        body.call_action || "completed",
-        body.duration_seconds || "",
-        body.transcript_url || "",
-        body.transcript_text || body.summary || ""
-      ]);
+      var sid = String(body.session_id || body.call_id || Utilities.getUuid().slice(0, 12));
+      var recDriveUrl = body.recording_base64
+        ? saveBase64ToDrive_(body.recording_filename || ("call_" + sid + ".mp3"), "audio/mpeg", body.recording_base64)
+        : (body.recording_url || "");
+      var pdfDriveUrl = body.transcript_pdf_base64
+        ? saveBase64ToDrive_(body.transcript_pdf_filename || ("transcript_" + sid + ".pdf"), "application/pdf", body.transcript_pdf_base64)
+        : (body.transcript_pdf_url || body.transcript_url || "");
 
-      return jsonResponse_({ status: "ok", action: "logged", sheet: SHEET_CALL_LOGS });
+      var rowValues = [
+        body.timestamp_ist || new Date().toISOString(),
+        sid,
+        body.customer_name || "",
+        body.caller_phone || "",
+        body.short_address || "",
+        body.requirement || (typeof body.inquired_specs === "string" ? body.inquired_specs : JSON.stringify(body.inquired_specs || "")),
+        body.preferred_time || "",
+        body.language || "en",
+        body.call_action || "completed",
+        recDriveUrl,
+        pdfDriveUrl,
+        body.transcript_text || body.summary || ""
+      ];
+
+      var existingRow = findRowBySessionId_(logSheet, sid);
+      if (existingRow > 0) {
+        logSheet.getRange(existingRow, 1, 1, rowValues.length).setValues([rowValues]);
+      } else {
+        logSheet.appendRow(rowValues);
+      }
+
+      return jsonResponse_({
+        status: "ok",
+        action: "saved",
+        sheet: SHEET_CALL_LOGS,
+        session_id: sid,
+        recording_drive_url: recDriveUrl,
+        pdf_drive_url: pdfDriveUrl
+      });
     }
 
     return jsonResponse_({ status: "error", message: "Unsupported action: " + action });
@@ -213,9 +265,9 @@ function setupDefaultTabsAndKey() {
   var logSheet = ss.getSheetByName(SHEET_CALL_LOGS) || ss.insertSheet(SHEET_CALL_LOGS);
   if (logSheet.getLastRow() === 0) {
     logSheet.appendRow([
-      "Timestamp", "Call_ID", "Caller_Phone", "Language", "Customer_Name",
-      "Inquired_Specs", "Quoted_Price_INR", "Action_Taken", "Duration_Sec",
-      "Transcript_URL", "Transcript_Summary"
+      "Timestamp_IST", "Session_ID", "Client_Name", "Contact_Number", "Short_Address",
+      "Requirement", "Preferred_Time", "Language", "Outcome",
+      "Recording_Link", "Transcript_PDF_Link", "Full_Chat_Transcript"
     ]);
   }
 

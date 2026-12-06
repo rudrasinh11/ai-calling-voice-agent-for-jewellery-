@@ -83,14 +83,34 @@ def init_db() -> None:
         );
         CREATE TABLE IF NOT EXISTS callback_requests (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT DEFAULT '',
             customer_name TEXT NOT NULL,
             contact_number TEXT NOT NULL,
+            short_address TEXT DEFAULT '',
             requirement TEXT NOT NULL,
             preferred_time TEXT DEFAULT 'Anytime during store hours',
             notes TEXT DEFAULT '',
             language TEXT DEFAULT 'en',
             status TEXT DEFAULT 'pending',
             created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS call_sessions (
+            session_id TEXT PRIMARY KEY,
+            caller_name TEXT DEFAULT '',
+            caller_phone TEXT DEFAULT '',
+            short_address TEXT DEFAULT '',
+            requirement TEXT DEFAULT '',
+            preferred_time TEXT DEFAULT '',
+            language TEXT DEFAULT 'en',
+            action_status TEXT DEFAULT 'CONTINUE',
+            started_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            ended_at TEXT DEFAULT '',
+            recording_filename TEXT DEFAULT '',
+            pdf_filename TEXT DEFAULT '',
+            sheet_sync_status TEXT DEFAULT 'not_configured',
+            sheet_recording_url TEXT DEFAULT '',
+            sheet_pdf_url TEXT DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS call_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,10 +124,22 @@ def init_db() -> None:
             stt_ms INTEGER DEFAULT 0,
             llm_ms INTEGER DEFAULT 0,
             tts_ms INTEGER DEFAULT 0,
+            caller_audio TEXT DEFAULT '',
+            agent_audio TEXT DEFAULT '',
             created_at TEXT NOT NULL
         );
         """
     )
+    for ddl in (
+        "ALTER TABLE callback_requests ADD COLUMN session_id TEXT DEFAULT ''",
+        "ALTER TABLE callback_requests ADD COLUMN short_address TEXT DEFAULT ''",
+        "ALTER TABLE call_logs ADD COLUMN caller_audio TEXT DEFAULT ''",
+        "ALTER TABLE call_logs ADD COLUMN agent_audio TEXT DEFAULT ''",
+    ):
+        try:
+            conn.execute(ddl)
+        except sqlite3.OperationalError:
+            pass
 
     # Ensure official shashvatjewels.com verified details
     defaults_store = {
@@ -420,6 +452,92 @@ def lookup_diamond_or_product(
     }
 
 
+def upsert_call_session(
+    session_id: str,
+    *,
+    caller_name: str | None = None,
+    caller_phone: str | None = None,
+    short_address: str | None = None,
+    requirement: str | None = None,
+    preferred_time: str | None = None,
+    language: str | None = None,
+    action_status: str | None = None,
+    ended_at: str | None = None,
+    recording_filename: str | None = None,
+    pdf_filename: str | None = None,
+    sheet_sync_status: str | None = None,
+    sheet_recording_url: str | None = None,
+    sheet_pdf_url: str | None = None,
+) -> dict[str, Any]:
+    _, _, iso_str = now_ist_tuple()
+    conn = get_conn()
+    existing = conn.execute("SELECT * FROM call_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO call_sessions (
+                session_id, caller_name, caller_phone, short_address, requirement, preferred_time,
+                language, action_status, started_at, updated_at, ended_at,
+                recording_filename, pdf_filename, sheet_sync_status, sheet_recording_url, sheet_pdf_url
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                (caller_name or "").strip(),
+                (caller_phone or "").strip(),
+                (short_address or "").strip(),
+                (requirement or "").strip(),
+                (preferred_time or "").strip(),
+                language or "en",
+                action_status or "CONTINUE",
+                iso_str,
+                iso_str,
+                ended_at or "",
+                recording_filename or "",
+                pdf_filename or "",
+                sheet_sync_status or "pending",
+                sheet_recording_url or "",
+                sheet_pdf_url or "",
+            ),
+        )
+    else:
+        cur_d = dict(existing)
+        clean_phone = (caller_phone or "").strip()
+        if clean_phone in {"webphone", "webphone-mic"} and cur_d["caller_phone"]:
+            clean_phone = cur_d["caller_phone"]
+        conn.execute(
+            """
+            UPDATE call_sessions
+            SET caller_name = ?, caller_phone = ?, short_address = ?, requirement = ?, preferred_time = ?,
+                language = ?, action_status = ?, updated_at = ?, ended_at = ?,
+                recording_filename = ?, pdf_filename = ?,
+                sheet_sync_status = ?, sheet_recording_url = ?, sheet_pdf_url = ?
+            WHERE session_id = ?
+            """,
+            (
+                caller_name.strip() if caller_name is not None else cur_d["caller_name"],
+                clean_phone if caller_phone is not None else cur_d["caller_phone"],
+                short_address.strip() if short_address is not None else cur_d["short_address"],
+                requirement.strip() if requirement is not None else cur_d["requirement"],
+                preferred_time.strip() if preferred_time is not None else cur_d["preferred_time"],
+                language if language is not None else cur_d["language"],
+                action_status if action_status is not None else cur_d["action_status"],
+                iso_str,
+                ended_at if ended_at is not None else cur_d["ended_at"],
+                recording_filename if recording_filename is not None else cur_d["recording_filename"],
+                pdf_filename if pdf_filename is not None else cur_d["pdf_filename"],
+                sheet_sync_status if sheet_sync_status is not None else cur_d["sheet_sync_status"],
+                sheet_recording_url if sheet_recording_url is not None else cur_d["sheet_recording_url"],
+                sheet_pdf_url if sheet_pdf_url is not None else cur_d["sheet_pdf_url"],
+                session_id,
+            ),
+        )
+    conn.commit()
+    row = conn.execute("SELECT * FROM call_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else {}
+
+
 def save_callback_request(
     customer_name: str,
     contact_number: str,
@@ -427,26 +545,73 @@ def save_callback_request(
     preferred_time: str = "Anytime during store hours",
     notes: str = "",
     language: str = "en",
+    session_id: str = "",
+    short_address: str = "",
 ) -> dict[str, Any]:
     _, _, iso_str = now_ist_tuple()
     conn = get_conn()
-    cur = conn.execute(
-        """
-        INSERT INTO callback_requests
-        (customer_name, contact_number, requirement, preferred_time, notes, language, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (customer_name.strip(), contact_number.strip(), requirement.strip(), preferred_time.strip(), notes.strip(), language, iso_str),
-    )
+    existing_cb = None
+    if session_id:
+        existing_cb = conn.execute(
+            "SELECT * FROM callback_requests WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+
+    clean_name = customer_name.strip()
+    clean_phone = contact_number.strip()
+    clean_addr = short_address.strip()
+    clean_req = requirement.strip()
+    clean_time = preferred_time.strip()
+    clean_notes = notes.strip()
+
+    if existing_cb is not None:
+        cb_id = existing_cb["id"]
+        if not clean_addr:
+            clean_addr = existing_cb["short_address"] or ""
+        if not clean_phone:
+            clean_phone = existing_cb["contact_number"] or ""
+        conn.execute(
+            """
+            UPDATE callback_requests
+            SET customer_name = ?, contact_number = ?, short_address = ?, requirement = ?,
+                preferred_time = ?, notes = ?, language = ?
+            WHERE id = ?
+            """,
+            (clean_name, clean_phone, clean_addr, clean_req, clean_time, clean_notes, language, cb_id),
+        )
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO callback_requests
+            (session_id, customer_name, contact_number, short_address, requirement, preferred_time, notes, language, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (session_id, clean_name, clean_phone, clean_addr, clean_req, clean_time, clean_notes, language, iso_str),
+        )
+        cb_id = cur.lastrowid
     conn.commit()
-    cb_id = cur.lastrowid
     conn.close()
+
+    if session_id:
+        upsert_call_session(
+            session_id,
+            caller_name=clean_name,
+            caller_phone=clean_phone,
+            short_address=clean_addr or None,
+            requirement=clean_req,
+            preferred_time=clean_time,
+            language=language,
+            action_status="APPOINTMENT_BOOKED",
+        )
+
     return {
-        "status": "booked",
+        "status": "updated" if existing_cb else "booked",
         "callback_id": cb_id,
-        "customer_name": customer_name,
-        "contact_number": contact_number,
-        "message": f"Callback #{cb_id} saved for {customer_name}. Our Shashvat Jewels team will reach out cleanly.",
+        "customer_name": clean_name,
+        "contact_number": clean_phone,
+        "short_address": clean_addr,
+        "preferred_time": clean_time,
+        "message": f"Appointment #{cb_id} saved for {clean_name}.",
     }
 
 
@@ -468,19 +633,27 @@ def log_call_turn(
     stt_ms: int = 0,
     llm_ms: int = 0,
     tts_ms: int = 0,
+    caller_audio: str = "",
+    agent_audio: str = "",
 ) -> None:
     _, _, iso_str = now_ist_tuple()
     conn = get_conn()
     conn.execute(
         """
         INSERT INTO call_logs
-        (session_id, caller_phone, language, caller_text, assistant_reply, tool_used, action, stt_ms, llm_ms, tts_ms, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (session_id, caller_phone, language, caller_text, assistant_reply, tool_used, action, stt_ms, llm_ms, tts_ms, caller_audio, agent_audio, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (session_id, caller_phone, language, caller_text, assistant_reply, tool_used, action, stt_ms, llm_ms, tts_ms, iso_str),
+        (session_id, caller_phone, language, caller_text, assistant_reply, tool_used, action, stt_ms, llm_ms, tts_ms, caller_audio, agent_audio, iso_str),
     )
     conn.commit()
     conn.close()
+    upsert_call_session(
+        session_id,
+        caller_phone=caller_phone if caller_phone not in {"webphone", "webphone-mic"} else None,
+        language=language,
+        action_status=action if action != "CONTINUE" else None,
+    )
 
 
 def list_call_logs(limit: int = 50) -> list[dict[str, Any]]:
@@ -488,3 +661,71 @@ def list_call_logs(limit: int = 50) -> list[dict[str, Any]]:
     rows = [dict(r) for r in conn.execute("SELECT * FROM call_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
     conn.close()
     return rows
+
+
+def get_call_record(session_id: str) -> dict[str, Any] | None:
+    conn = get_conn()
+    sess = conn.execute("SELECT * FROM call_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    turns = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM call_logs WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
+    ]
+    cb = conn.execute(
+        "SELECT * FROM callback_requests WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+        (session_id,),
+    ).fetchone()
+    conn.close()
+    if not sess and not turns:
+        return None
+    record = dict(sess) if sess else {
+        "session_id": session_id,
+        "caller_name": "",
+        "caller_phone": "",
+        "short_address": "",
+        "requirement": "",
+        "preferred_time": "",
+        "language": turns[-1]["language"] if turns else "en",
+        "action_status": turns[-1]["action"] if turns else "CONTINUE",
+        "started_at": turns[0]["created_at"] if turns else "",
+        "updated_at": turns[-1]["created_at"] if turns else "",
+        "ended_at": "",
+        "recording_filename": "",
+        "pdf_filename": "",
+        "sheet_sync_status": "pending",
+        "sheet_recording_url": "",
+        "sheet_pdf_url": "",
+    }
+    if cb:
+        record["caller_name"] = record["caller_name"] or cb["customer_name"]
+        record["caller_phone"] = record["caller_phone"] or cb["contact_number"]
+        record["short_address"] = record["short_address"] or cb["short_address"]
+        record["requirement"] = record["requirement"] or cb["requirement"]
+        record["preferred_time"] = record["preferred_time"] or cb["preferred_time"]
+    record["turns"] = turns
+    record["turn_count"] = len(turns)
+    return record
+
+
+def list_call_sessions_with_turns(limit: int = 50) -> list[dict[str, Any]]:
+    conn = get_conn()
+    session_ids = [
+        r[0]
+        for r in conn.execute(
+            """
+            SELECT session_id FROM call_sessions
+            UNION
+            SELECT DISTINCT session_id FROM call_logs
+            """
+        ).fetchall()
+    ]
+    conn.close()
+    records = []
+    for sid in session_ids:
+        rec = get_call_record(sid)
+        if rec and rec["turns"]:
+            records.append(rec)
+    records.sort(key=lambda r: r.get("updated_at") or r.get("started_at") or "", reverse=True)
+    return records[:limit]

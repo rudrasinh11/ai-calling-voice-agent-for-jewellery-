@@ -9,3 +9,7 @@ edge-tts>=6.1.12
 aiohttp>=3.10.0
 python-multipart>=0.0.9
 requests>=2.32.0
+av>=13.0.0
+pillow>=10.0.0
+numpy>=1.26.0
+

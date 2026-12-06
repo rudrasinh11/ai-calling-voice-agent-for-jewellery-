@@ -159,14 +159,23 @@
     </section>
 
     <section class="card">
+      <div class="actions" style="justify-content:space-between;align-items:center;">
+        <strong>Client Call History (Whole Recording, Chat Format, PDF &amp; Google Sheet)</strong>
+        <button type="button" onclick="loadAll()">Refresh Calls</button>
+      </div>
+      <div id="callsList" style="display:grid;gap:0.9rem;"></div>
+    </section>
+
+    <section class="card">
       <div tabindex="0" role="region" aria-labelledby="callbacks-caption" class="table-wrapper">
         <table>
-          <caption id="callbacks-caption">Customer Callback Requests</caption>
+          <caption id="callbacks-caption">Customer Callback &amp; Appointment Requests</caption>
           <thead>
             <tr>
               <th>ID</th>
               <th>Customer Name</th>
               <th>Contact</th>
+              <th>Short Address</th>
               <th>Requirement</th>
               <th>Preferred Time</th>
               <th>Booked At (IST)</th>
@@ -179,49 +188,193 @@
   </div>
 
   <script>
+    function mkEl(tag, text = "", style = "") {
+      const el = document.createElement(tag);
+      if (text) el.textContent = text;
+      if (style) el.style.cssText = style;
+      return el;
+    }
+
+    function renderCallsList(calls) {
+      const root = document.getElementById("callsList");
+      root.replaceChildren();
+      if (!calls.length) {
+        root.appendChild(mkEl("div", "No calls recorded yet. Start a voice or text call to see full audio, chat log, and PDF.", "color:var(--muted);font-size:0.9rem;"));
+        return;
+      }
+
+      for (const c of calls) {
+        const card = mkEl("article", "", "border:1px solid var(--border);border-radius:12px;padding:0.9rem;display:grid;gap:0.75rem;");
+
+        const head = mkEl("div", "", "display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.5rem;");
+        const titleTxt = `${c.caller_name || "Inquiry Caller"} (${c.caller_phone || "WebPhone"})`;
+        head.appendChild(mkEl("strong", titleTxt));
+        const metaTxt = `${(c.language || "en").toUpperCase()} | ${c.turn_count} turns | ${c.action_status} | Sheet: ${c.sheet_sync_status}`;
+        head.appendChild(mkEl("span", metaTxt, "font-size:0.78rem;color:var(--muted);"));
+        card.appendChild(head);
+
+        // Inline editable client decision fields: Name, Phone, Short Address, Requirement
+        const formGrid = mkEl("div", "", "display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.5rem;");
+        const inpName = mkEl("input"); inpName.type = "text"; inpName.placeholder = "Client Name"; inpName.value = c.caller_name || ""; inpName.setAttribute("aria-label", "Client Name");
+        const inpPhone = mkEl("input"); inpPhone.type = "text"; inpPhone.placeholder = "Phone Number"; inpPhone.value = c.caller_phone || ""; inpPhone.setAttribute("aria-label", "Phone Number");
+        const inpAddr = mkEl("input"); inpAddr.type = "text"; inpAddr.placeholder = "Short Address / City"; inpAddr.value = c.short_address || ""; inpAddr.setAttribute("aria-label", "Short Address");
+        const inpReq = mkEl("input"); inpReq.type = "text"; inpReq.placeholder = "Requirement"; inpReq.value = c.requirement || ""; inpReq.setAttribute("aria-label", "Requirement");
+        for (const inp of [inpName, inpPhone, inpAddr, inpReq]) {
+          inp.style.cssText = "width:100%;padding:0.4rem 0.6rem;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font:inherit;font-size:0.84rem;";
+          formGrid.appendChild(inp);
+        }
+        card.appendChild(formGrid);
+
+        // Whole-Call Audio Recording Player + Action Buttons
+        const mediaRow = mkEl("div", "", "display:flex;flex-wrap:wrap;align-items:center;gap:0.55rem;");
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.preload = "none";
+        audio.src = c.recording_url;
+        audio.style.cssText = "height:36px;max-width:300px;";
+        mediaRow.appendChild(audio);
+
+        const btnSaveClient = mkEl("button", "Save Details");
+        btnSaveClient.type = "button";
+        btnSaveClient.onclick = async () => {
+          btnSaveClient.disabled = true;
+          await fetch(`/api/admin/calls/${encodeURIComponent(c.session_id)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              caller_name: inpName.value,
+              caller_phone: inpPhone.value,
+              short_address: inpAddr.value,
+              requirement: inpReq.value,
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+          btnSaveClient.disabled = false;
+          await loadAll();
+        };
+        mediaRow.appendChild(btnSaveClient);
+
+        const pdfLink = mkEl("a", "Download PDF Transcript", "text-decoration:none;");
+        pdfLink.className = "btn-link";
+        pdfLink.href = `${c.transcript_pdf_url}?download=1`;
+        mediaRow.appendChild(pdfLink);
+
+        const btnSync = mkEl("button", "Save & Sync Google Sheet");
+        btnSync.className = "primary";
+        btnSync.type = "button";
+        btnSync.onclick = async () => {
+          btnSync.disabled = true;
+          btnSync.textContent = "Syncing...";
+          try {
+            await fetch(`/api/admin/calls/${encodeURIComponent(c.session_id)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                caller_name: inpName.value,
+                caller_phone: inpPhone.value,
+                short_address: inpAddr.value,
+                requirement: inpReq.value,
+              }),
+              signal: AbortSignal.timeout(10000),
+            });
+            const sr = await fetch(`/api/calls/${encodeURIComponent(c.session_id)}/end`, { method: "POST", signal: AbortSignal.timeout(25000) });
+            const sj = await sr.json();
+            alert(`Archive Ready (${sj.status}). ${sj.message || sj.recording_url}`);
+          } finally {
+            btnSync.disabled = false;
+            btnSync.textContent = "Save & Sync Google Sheet";
+            await loadAll();
+          }
+        };
+        mediaRow.appendChild(btnSync);
+
+        const btnChat = mkEl("button", `View Chat (${c.turn_count})`);
+        btnChat.type = "button";
+        btnChat.setAttribute("aria-expanded", "false");
+        const chatBox = mkEl("div", "", "display:none;gap:0.45rem;padding:0.7rem;border-radius:8px;background:var(--bg);border:1px solid var(--border);");
+        btnChat.onclick = () => {
+          const open = chatBox.style.display === "none";
+          chatBox.style.display = open ? "grid" : "none";
+          btnChat.setAttribute("aria-expanded", String(open));
+        };
+        mediaRow.appendChild(btnChat);
+        card.appendChild(mediaRow);
+
+        for (const t of c.turns || []) {
+          const ub = mkEl("div", "", "padding:0.45rem 0.7rem;border-radius:8px;border:1px solid var(--border);justify-self:end;max-width:85%;font-size:0.86rem;");
+          ub.appendChild(mkEl("div", `Caller (${(t.created_at || "").slice(11, 19)} IST)`, "font-size:0.7rem;color:var(--muted);margin-bottom:2px;"));
+          ub.appendChild(mkEl("div", t.caller_text || ""));
+          chatBox.appendChild(ub);
+
+          const ab = mkEl("div", "", "padding:0.45rem 0.7rem;border-radius:8px;background:var(--card);border:1px solid var(--border);justify-self:start;max-width:85%;font-size:0.86rem;");
+          ab.appendChild(mkEl("div", `Ishita (${(t.language || "").toUpperCase()} | ${t.tool_used || "direct"})`, "font-size:0.7rem;color:var(--muted);margin-bottom:2px;"));
+          ab.appendChild(mkEl("div", t.assistant_reply || ""));
+          chatBox.appendChild(ab);
+        }
+        card.appendChild(chatBox);
+        root.appendChild(card);
+      }
+    }
+
     async function loadAll() {
-      const rr = await fetch("/api/admin/rates");
+      const rr = await fetch("/api/admin/rates", { signal: AbortSignal.timeout(10000) });
       const rd = await rr.json();
       document.getElementById("statusMeta").textContent =
         `Timezone: ${rd.timezone} | Today: ${rd.today_ist} | Source: ${rd.source}`;
 
       const rb = document.getElementById("ratesBody");
-      rb.innerHTML = "";
+      rb.replaceChildren();
       for (const r of rd.rates) {
         const tr = document.createElement("tr");
         const inputId = "rate_" + r.metal;
-        tr.innerHTML = `
-          <th>${r.purity}</th>
-          <td><input id="${inputId}" type="number" step="0.5" value="${r.rate_per_gram}" /></td>
-          <td>&#8377;${Number(r.rate_per_10g).toLocaleString("en-IN")}</td>
-          <td>${r.updated_date} ${r.updated_time}</td>
-          <td>${r.is_current_today ? "Verified Today" : "Unverified"}</td>
-          <td><button class="primary" type="button" onclick="saveOne('${r.metal}', '${inputId}')">Save</button></td>
-        `;
+        const th = mkEl("th", r.purity);
+        const tdRate = document.createElement("td");
+        const inp = document.createElement("input");
+        inp.id = inputId; inp.type = "number"; inp.step = "0.5"; inp.value = r.rate_per_gram;
+        tdRate.appendChild(inp);
+        const td10 = mkEl("td", "₹" + Number(r.rate_per_10g).toLocaleString("en-IN"));
+        const tdUp = mkEl("td", `${r.updated_date} ${r.updated_time}`);
+        const tdSt = mkEl("td", r.is_current_today ? "Verified Today" : "Unverified");
+        const tdBtn = document.createElement("td");
+        const saveBtn = mkEl("button", "Save");
+        saveBtn.className = "primary"; saveBtn.type = "button";
+        saveBtn.onclick = () => saveOne(r.metal, inputId);
+        tdBtn.appendChild(saveBtn);
+        tr.append(th, tdRate, td10, tdUp, tdSt, tdBtn);
         rb.appendChild(tr);
       }
 
-      const cr = await fetch("/api/admin/callbacks");
+      const callsResp = await fetch("/api/admin/calls", { signal: AbortSignal.timeout(10000) });
+      const callsData = await callsResp.json();
+      renderCallsList(callsData.calls || []);
+
+      const cr = await fetch("/api/admin/callbacks", { signal: AbortSignal.timeout(10000) });
       const cd = await cr.json();
       const cb = document.getElementById("callbacksBody");
-      cb.innerHTML = "";
+      cb.replaceChildren();
       if (!cd.callbacks.length) {
-        cb.innerHTML = '<tr><th>&mdash;</th><td colspan="5">No customer callbacks recorded yet.</td></tr>';
+        const tr = document.createElement("tr");
+        const th = mkEl("th", "—");
+        const td = mkEl("td", "No customer callbacks recorded yet.");
+        td.colSpan = 6;
+        tr.append(th, td);
+        cb.appendChild(tr);
       } else {
         for (const c of cd.callbacks) {
           const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <th>#${c.id}</th>
-            <td>${c.customer_name}</td>
-            <td>${c.contact_number}</td>
-            <td>${c.requirement}</td>
-            <td>${c.preferred_time}</td>
-            <td>${c.created_at}</td>
-          `;
+          tr.append(
+            mkEl("th", "#" + c.id),
+            mkEl("td", c.customer_name || ""),
+            mkEl("td", c.contact_number || ""),
+            mkEl("td", c.short_address || "—"),
+            mkEl("td", c.requirement || ""),
+            mkEl("td", c.preferred_time || ""),
+            mkEl("td", c.created_at || "")
+          );
           cb.appendChild(tr);
         }
       }
-      const wsr = await fetch("/api/admin/website-stats");
+      const wsr = await fetch("/api/admin/website-stats", { signal: AbortSignal.timeout(10000) });
       const wsd = await wsr.json();
       document.getElementById("webSyncMeta").textContent =
         `${wsd.products_count} products & ${wsd.pages_count} pages indexed (Last synced: ${wsd.last_synced || "never"})`;

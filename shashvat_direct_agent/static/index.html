@@ -535,7 +535,17 @@
         btnCallToggle.textContent = "Start Voice Call";
         btnCallToggle.className = "call-start";
         btnHoldSpeak.disabled = true;
-        setOrbState("", "Call Ended", "Click Start Voice Call anytime");
+        setOrbState("", "Archiving Call...", "Building MP3 recording & PDF transcript");
+        try {
+          await fetch(`/api/calls/${encodeURIComponent(sessionId)}/end`, { method: "POST", signal: AbortSignal.timeout(15000) });
+        } catch {}
+        setOrbState("", "Call Ended & Saved", "View recording & PDF in Admin Dashboard");
+      }
+    });
+
+    window.addEventListener("pagehide", () => {
+      if (callActive && navigator.sendBeacon) {
+        navigator.sendBeacon(`/api/calls/${encodeURIComponent(sessionId)}/end`);
       }
     });
 
