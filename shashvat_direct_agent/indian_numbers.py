@@ -151,14 +151,20 @@ def humanize_indian_text(text: str, lang: str) -> str:
             return f"{w_txt} {point_w} {f_txt}".strip()
         return fn(int(clean)) if clean.isdigit() else num_str
 
-    # 1. INR currency (₹ / Rs / INR)
+    # 1. INR currency (₹ / Rs / INR), preserving multi-word mixed numbers like '₹7 હજાર 850'
+    def _inr_mixed_repl(m: re.Match[str]) -> str:
+        inner = re.sub(r"[0-9][0-9,]*(?:\.[0-9]+)?", lambda d: _num_to_words(d.group(0)), m.group(1))
+        return f"{inner} {rupee_w}"
+
     s = re.sub(
-        r"(?:₹|Rs\.?|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?)",
-        lambda m: f"{_num_to_words(m.group(1))} {rupee_w}",
+        r"(?:₹|Rs\.?|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?(?:\s+(?:કરોડ|લાખ|હજાર|સો|करोड़|लाख|हजार|सौ|[0-9]+))*)",
+        _inr_mixed_repl,
         s,
         flags=re.I,
     )
     s = s.replace("₹", f" {rupee_w} ")
+    if lang == "gu":
+        s = re.sub(r"\b(રૂપિયા)\s+(આઠસો|બસો|સો|[0-9]+)\b", r"\2 \1", s)
 
     # 2. USD currency ($ + USD)
     s = re.sub(

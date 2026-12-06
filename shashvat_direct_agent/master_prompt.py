@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from indian_numbers import humanize_indian_text
+
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 
 
@@ -13,8 +15,11 @@ def _format_live_rates_block(rate_bundle: dict[str, Any]) -> str:
         return "BULLION RATES: Unverified today. Say rates aren't verified right now and offer to connect Munjal or Jigar."
     parts = []
     for r in rate_bundle.get("all_verified_rates", []):
-        parts.append(f"{r['purity']}=Rs {int(round(float(r['rate_per_gram'])))}/g")
-    out = f"VERIFIED RATES ({rate_bundle.get('today_ist')} IST): " + ", ".join(parts)
+        amt = int(round(float(r["rate_per_gram"])))
+        gu_w = humanize_indian_text(f"₹{amt}", "gu")
+        hi_w = humanize_indian_text(f"₹{amt}", "hi")
+        parts.append(f"{r['purity']}=Rs {amt}/g (GU: {gu_w} | HI: {hi_w})")
+    out = f"VERIFIED RATES ({rate_bundle.get('today_ist')} IST): " + "; ".join(parts)
     calc = rate_bundle.get("calculation")
     if calc:
         out += (

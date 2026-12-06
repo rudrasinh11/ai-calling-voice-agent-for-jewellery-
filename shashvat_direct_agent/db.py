@@ -212,6 +212,24 @@ def _sync_google_sheet_rates_if_configured() -> list[dict[str, Any]] | None:
     return None
 
 
+def rollover_daily_rates_if_new_day() -> int:
+    """At 12:00 AM IST, roll forward verified rates continuously unless modified via /admin or marked unavailable."""
+    today_str, _, iso_str = now_ist_tuple()
+    conn = get_conn()
+    cur = conn.execute(
+        """
+        UPDATE daily_rates
+        SET updated_date = ?, updated_time = ?, updated_iso = ?
+        WHERE is_verified = 1 AND updated_date < ?
+        """,
+        (today_str, "12:00 AM IST (Continued)", iso_str, today_str),
+    )
+    changed = int(cur.rowcount or 0)
+    conn.commit()
+    conn.close()
+    return changed
+
+
 def get_all_rates(require_today: bool = True) -> dict[str, Any]:
     today_str, _, _ = now_ist_tuple()
     sheet_rates = _sync_google_sheet_rates_if_configured()
@@ -224,6 +242,7 @@ def get_all_rates(require_today: bool = True) -> dict[str, Any]:
             "rates": sheet_rates,
         }
 
+    rollover_daily_rates_if_new_day()
     conn = get_conn()
     rows = [dict(r) for r in conn.execute("SELECT * FROM daily_rates ORDER BY rate_per_gram DESC").fetchall()]
     conn.close()

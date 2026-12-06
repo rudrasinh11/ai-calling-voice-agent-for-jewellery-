@@ -6,6 +6,7 @@ import asyncio
 import base64
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 import io
 import math
 import os
@@ -38,11 +39,33 @@ PENDING_QUEUES: dict[str, asyncio.Queue[bytes | None]] = {}
 OPENING_GREETING_EN = "Hi! Welcome to Shashvat Jewels. How can I help you today?"
 
 
+async def _midnight_ist_rollover_loop() -> None:
+    """Run daily 12:00 AM IST price verification/rollover check automatically."""
+    ist = timezone(timedelta(hours=5, minutes=30), "IST")
+    while True:
+        now = datetime.now(ist)
+        next_midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=2, microsecond=0)
+        wait_secs = max(5.0, (next_midnight - now).total_seconds())
+        await asyncio.sleep(wait_secs)
+        try:
+            rolled = db.rollover_daily_rates_if_new_day()
+            rates = db.get_all_rates()
+            voice_engine._SARVAM_CHUNK_CACHE.clear()
+            print(
+                f"[midnight-check] 12:00 AM IST rate check: today={rates['today_ist']} "
+                f"rolled={rolled} current={rates['rate_is_current']}"
+            )
+        except Exception as exc:
+            print(f"[midnight-check] warning: {exc}")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
+    db.rollover_daily_rates_if_new_day()
     if website_sync.get_website_sync_stats()["products_count"] == 0:
         asyncio.create_task(asyncio.to_thread(website_sync.sync_full_website))
+    rollover_task = asyncio.create_task(_midnight_ist_rollover_loop())
     voice_engine.warmup_connections()
     await voice_engine.warmup_async_connections()
     welcome_file = AUDIO_DIR / "welcome_en.mp3"
@@ -52,7 +75,10 @@ async def lifespan(_app: FastAPI):
         )
     except Exception as exc:
         print(f"[startup] Welcome audio warm-up warning: {exc}")
-    yield
+    try:
+        yield
+    finally:
+        rollover_task.cancel()
 
 
 app = FastAPI(
@@ -304,12 +330,14 @@ def admin_update_rate(req: RateUpdateRequest) -> dict[str, Any]:
     updated = db.update_rate(req.metal, req.rate_per_gram, verified=req.is_verified)
     if not updated:
         raise HTTPException(status_code=404, detail=f"Unknown metal '{req.metal}'")
+    voice_engine._SARVAM_CHUNK_CACHE.clear()
     return {"status": "updated", "rate": updated}
 
 
 @app.post("/api/admin/rates/verify-all")
 def admin_verify_all(req: VerifyAllRatesRequest) -> dict[str, Any]:
     db.set_all_rates_verified(req.verified)
+    voice_engine._SARVAM_CHUNK_CACHE.clear()
     return {"status": "ok", "verified": req.verified}
 
 
@@ -443,8 +471,6 @@ async def exotel_media_ws(
 if __name__ == "__main__":
     import uvicorn
 
-import utils.transport
-import utils.session
     port = int(os.environ.get("DIRECT_AGENT_PORT", "8095"))
     # Bind dual-stack IPv6+IPv4 so Windows `http://localhost:8095` never stalls 2.1s on IPv6->IPv4 fallback!
     sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
