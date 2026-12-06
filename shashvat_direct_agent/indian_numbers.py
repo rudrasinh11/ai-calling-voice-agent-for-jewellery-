@@ -203,6 +203,13 @@ def humanize_indian_text(text: str, lang: str) -> str:
         flags=re.I,
     )
 
+    # 5.5 Split 6-digit Indian pincodes cleanly so '394510' never speaks as 3 lakh 94 thousand
+    s = re.sub(
+        r"\b(\d{6})\b",
+        lambda m: " ".join(fn(int(ch)) for ch in m.group(1)),
+        s,
+    )
+
     # 6. Standalone numbers not glued to alphanumeric SKU letters
     s = re.sub(
         r"(?<![A-Za-z0-9-])([0-9][0-9,]*(?:\.[0-9]+)?)(?![A-Za-z0-9-])",
@@ -218,6 +225,8 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = re.sub(r"\bCVD\b", "સી.વી.ડી.", s, flags=re.I)
         s = re.sub(r"\bUSD\b", "ડોલર", s, flags=re.I)
         s = re.sub(r"(?<!\S)બે\s+સો(?!\S)", "બસો", s)
+        s = s.replace("ગહનાઓ", "દાગીના").replace("ગહના", "દાગીના")
+        s = s.replace("લેબ-ગ્રોઇન", "લેબ-ગ્રોન").replace("લેબ ગ્રોઇન", "લેબ-ગ્રોન")
     else:
         s = re.sub(r"(?:\bGST\b|जी\s+एस\s+ટી|जीएसटी|जी\s+एस\s+टी)", gst_w, s, flags=re.I)
         s = re.sub(r"\bGIA\b", "जी.आई.ए.", s, flags=re.I)

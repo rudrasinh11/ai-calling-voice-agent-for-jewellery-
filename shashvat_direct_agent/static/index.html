@@ -299,9 +299,10 @@
         <div class="field">
           <label for="voiceStyle">Voice Persona (One Consistent Voice)</label>
           <select id="voiceStyle">
-            <option value="female">Ishita — Warm Natural Concierge (EN / HI / GU)</option>
-            <option value="suhani">Suhani — Soft Gujarati &amp; Hindi</option>
-            <option value="simran">Simran — Crisp Conversational</option>
+            <option value="female">Suhani — Consistent Warm Voice (EN / HI / GU)</option>
+            <option value="simran">Simran — Crisp Consistent (EN / HI / GU)</option>
+            <option value="roopa">Roopa — Polite Concierge (EN / HI / GU)</option>
+            <option value="ishita">Ishita — Soft Conversational</option>
             <option value="male">Shubh — Calm Male (EN / HI / GU)</option>
           </select>
         </div>
@@ -645,10 +646,10 @@
         for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
         const rms = Math.sqrt(sum / input.length);
         const now = performance.now();
-        if (rms > 0.018) {
+        if (rms > 0.012) {
           heardSpeech = true;
           lastLoudMs = now;
-        } else if (handsFreeEl.checked && heardSpeech && now - lastLoudMs > 650) {
+        } else if (handsFreeEl.checked && heardSpeech && now - lastLoudMs > 480) {
           finishCapture(true);
         }
       };

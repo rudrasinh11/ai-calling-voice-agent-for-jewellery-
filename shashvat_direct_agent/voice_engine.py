@@ -47,10 +47,11 @@ _load_env_file(LOCAL_ENV_PATH)
 _load_env_file(LEGACY_ENV_PATH)
 
 SARVAM_SPEAKERS = {
-    "female": "ishita",
-    "ishita": "ishita",
+    "female": "suhani",
     "suhani": "suhani",
     "simran": "simran",
+    "roopa": "roopa",
+    "ishita": "ishita",
     "priya": "priya",
     "male": "shubh",
     "shubh": "shubh",
@@ -165,7 +166,7 @@ def _get_groq_client() -> Groq | None:
     if not api_key:
         return None
     if _GROQ_CLIENT is None:
-        _GROQ_CLIENT = Groq(api_key=api_key, timeout=8.0, max_retries=0)
+        _GROQ_CLIENT = Groq(api_key=api_key, timeout=3.5, max_retries=0)
     return _GROQ_CLIENT
 
 
@@ -259,7 +260,7 @@ async def warmup_async_connections() -> None:
                     json={
                         "text": "હા",
                         "target_language_code": "gu-IN",
-                        "speaker": "ishita",
+                        "speaker": "suhani",
                         "model": "bulbul:v3",
                         "output_audio_codec": "mp3",
                         "speech_sample_rate": "24000",
@@ -276,7 +277,7 @@ def warmup_connections() -> None:
         c = _get_groq_client()
         if c:
             c.chat.completions.create(
-                model="openai/gpt-oss-120b",
+                model="openai/gpt-oss-20b",
                 reasoning_effort="low",
                 messages=[{"role": "user", "content": "ok"}],
                 max_tokens=5,
@@ -502,6 +503,33 @@ def generate_reply(
         rate_bundle["calculation"]["spoken_gujarati"] = humanize_indian_text(f"₹{est_int}", "gu")
         rate_bundle["calculation"]["spoken_hindi"] = humanize_indian_text(f"₹{est_int}", "hi")
 
+    # Instant 0ms fast-path for pure thank-you / bye closings (avoids any LLM round-trip)
+    low_clean = re.sub(r"[.!?\s,]+", " ", user_text.lower()).strip()
+    if low_clean in {"thank you", "thanks", "thanks a lot", "ok thank you", "okay thank you", "bye", "goodbye"}:
+        return {
+            "reply": "You're welcome! Thank you for calling Shashvat Jewels.",
+            "language": "en",
+            "tools_used": ["instant_fastpath"],
+            "action": "CONTINUE",
+            "llm_ms": 0,
+        }
+    if low_clean in {"આભાર", "થેન્ક્યુ", "થેન્ક યુ", "બાય"}:
+        return {
+            "reply": "આભાર! શાશ્વત જ્વેલ્સમાં કોલ કરવા બદલ ધન્યવાદ.",
+            "language": "gu",
+            "tools_used": ["instant_fastpath"],
+            "action": "CONTINUE",
+            "llm_ms": 0,
+        }
+    if low_clean in {"धन्यवाद", "शुक्रिया", "dhanyawad", "shukriya", "thoda"}:
+        return {
+            "reply": "धन्यवाद! शाश्वत ज्वेल्स में कॉल करने के लिए आपका बहुत-बहुत शुक्रिया।",
+            "language": "hi",
+            "tools_used": ["instant_fastpath"],
+            "action": "CONTINUE",
+            "llm_ms": 0,
+        }
+
     search_query = user_text
     if len(user_text.split()) <= 3 and history:
         prev_users = [m["content"] for m in history[-4:] if m.get("role") == "user"]
@@ -526,7 +554,7 @@ def generate_reply(
     groq_client = _get_groq_client()
     gemini_client = _get_gemini_client()
     env_model = os.environ.get("GROQ_LLM_MODEL", "").strip()
-    groq_models = [m for m in [env_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b"] if m]
+    groq_models = [m for m in [env_model, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"] if m]
 
     tools_used: list[str] = ["shashvatjewels_db"]
     final_action = "CONTINUE"
@@ -579,16 +607,12 @@ def generate_reply(
                         "tools": ACTION_TOOLS_SCHEMA,
                         "tool_choice": "auto",
                         "temperature": 0.25,
-                        "frequency_penalty": 0.35,
                         "max_tokens": 512,
                     }
                     if "gpt-oss" in m:
                         kwargs["reasoning_effort"] = "low"
-                    try:
-                        comp = groq_client.chat.completions.create(**kwargs)
-                    except Exception:
-                        kwargs.pop("frequency_penalty", None)
-                        comp = groq_client.chat.completions.create(**kwargs)
+                        kwargs["frequency_penalty"] = 0.30
+                    comp = groq_client.chat.completions.create(**kwargs)
                     if _valid_completion(comp):
                         return comp
                     last_err = RuntimeError(f"{m} returned empty/degenerate completion")

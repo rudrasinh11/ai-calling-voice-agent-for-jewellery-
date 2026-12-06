@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
 from typing import Any
 
 import av
@@ -32,6 +33,16 @@ EDGE_PATHS = [
     Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
     Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
 ]
+
+_ARCHIVE_LOCKS: dict[str, threading.Lock] = {}
+_ARCHIVE_LOCKS_GUARD = threading.Lock()
+
+
+def _get_session_lock(sid: str) -> threading.Lock:
+    with _ARCHIVE_LOCKS_GUARD:
+        if sid not in _ARCHIVE_LOCKS:
+            _ARCHIVE_LOCKS[sid] = threading.Lock()
+        return _ARCHIVE_LOCKS[sid]
 
 
 def _safe_id(session_id: str) -> str:
@@ -63,50 +74,51 @@ def _encode_silence_frames(out_stream: Any, duration_ms: int = 220, sample_rate:
 def build_full_call_recording_mp3(session_id: str) -> Path | None:
     """Decode and merge all caller + agent turn audio clips into a single continuous MP3 recording."""
     sid = _safe_id(session_id)
-    folder = CALLS_SEGMENTS_DIR / sid
-    if not folder.exists():
-        return None
-    segments = sorted(p for p in folder.iterdir() if p.is_file() and p.stat().st_size > 200)
-    if not segments:
-        return None
+    with _get_session_lock(sid):
+        folder = CALLS_SEGMENTS_DIR / sid
+        if not folder.exists():
+            return None
+        segments = sorted(p for p in folder.iterdir() if p.is_file() and p.stat().st_size > 200)
+        if not segments:
+            return None
 
-    out_path = RECORDINGS_DIR / f"call_{sid}.mp3"
-    latest_seg_mtime = max(p.stat().st_mtime for p in segments)
-    if out_path.exists() and out_path.stat().st_mtime >= latest_seg_mtime and out_path.stat().st_size > 500:
+        out_path = RECORDINGS_DIR / f"call_{sid}.mp3"
+        latest_seg_mtime = max(p.stat().st_mtime for p in segments)
+        if out_path.exists() and out_path.stat().st_mtime >= latest_seg_mtime and out_path.stat().st_size > 500:
+            return out_path
+
+        tmp_path = RECORDINGS_DIR / f"call_{sid}.tmp.mp3"
+        written_any = False
+        with av.open(tmp_path, mode="w", format="mp3") as out_c:
+            out_s = out_c.add_stream("mp3", rate=16000, layout="mono")
+            for idx, seg_path in enumerate(segments):
+                resamp = av.AudioResampler(format="s16p", layout="mono", rate=16000)
+                try:
+                    with av.open(str(seg_path), mode="r") as in_c:
+                        if not in_c.streams.audio:
+                            continue
+                        for frame in in_c.decode(audio=0):
+                            for rf in resamp.resample(frame):
+                                rf.pts = None
+                                for pkt in out_s.encode(rf):
+                                    out_c.mux(pkt)
+                                    written_any = True
+                except Exception as exc:
+                    print(f"[archive] Skipping corrupt segment {seg_path.name}: {exc}")
+                    continue
+                if idx < len(segments) - 1 and written_any:
+                    for pkt in _encode_silence_frames(out_s, duration_ms=220, sample_rate=16000):
+                        out_c.mux(pkt)
+            for pkt in out_s.encode(None):
+                out_c.mux(pkt)
+
+        if not written_any or not tmp_path.exists() or tmp_path.stat().st_size < 200:
+            tmp_path.unlink(missing_ok=True)
+            return None
+
+        tmp_path.replace(out_path)
+        db.upsert_call_session(session_id, recording_filename=out_path.name)
         return out_path
-
-    tmp_path = RECORDINGS_DIR / f"call_{sid}.tmp.mp3"
-    written_any = False
-    with av.open(tmp_path, mode="w", format="mp3") as out_c:
-        out_s = out_c.add_stream("mp3", rate=16000, layout="mono")
-        for idx, seg_path in enumerate(segments):
-            resamp = av.AudioResampler(format="s16p", layout="mono", rate=16000)
-            try:
-                with av.open(str(seg_path), mode="r") as in_c:
-                    if not in_c.streams.audio:
-                        continue
-                    for frame in in_c.decode(audio=0):
-                        for rf in resamp.resample(frame):
-                            rf.pts = None
-                            for pkt in out_s.encode(rf):
-                                out_c.mux(pkt)
-                                written_any = True
-            except Exception as exc:
-                print(f"[archive] Skipping corrupt segment {seg_path.name}: {exc}")
-                continue
-            if idx < len(segments) - 1 and written_any:
-                for pkt in _encode_silence_frames(out_s, duration_ms=220, sample_rate=16000):
-                    out_c.mux(pkt)
-        for pkt in out_s.encode(None):
-            out_c.mux(pkt)
-
-    if not written_any or not tmp_path.exists() or tmp_path.stat().st_size < 200:
-        tmp_path.unlink(missing_ok=True)
-        return None
-
-    tmp_path.replace(out_path)
-    db.upsert_call_session(session_id, recording_filename=out_path.name)
-    return out_path
 
 
 def _render_call_html(record: dict[str, Any]) -> str:
