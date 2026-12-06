@@ -219,6 +219,30 @@ function doPost(e) {
       });
     }
 
+    if (action === "update_rates") {
+      var ratesSheet = ss.getSheetByName(SHEET_RATES) || ss.insertSheet(SHEET_RATES);
+      var metalKey = String(body.metal || "").trim();
+      var newRate = Number(body.rate_per_gram_inr || body.rate_per_gram || 0);
+      var stamp = String(body.last_updated || new Date().toISOString());
+      if (!metalKey || !newRate) {
+        return jsonResponse_({ status: "error", message: "metal and rate_per_gram_inr required" });
+      }
+      var rVals = ratesSheet.getDataRange().getValues();
+      var updatedRow = -1;
+      for (var ri = 1; ri < rVals.length; ri++) {
+        if (String(rVals[ri][0]).trim() === metalKey) {
+          ratesSheet.getRange(ri + 1, 3).setValue(newRate);
+          ratesSheet.getRange(ri + 1, 6).setValue(stamp);
+          updatedRow = ri + 1;
+          break;
+        }
+      }
+      if (updatedRow === -1) {
+        ratesSheet.appendRow([metalKey, body.purity || metalKey, newRate, 10, 3, stamp]);
+      }
+      return jsonResponse_({ status: "ok", action: "rate_updated", metal: metalKey, rate_per_gram_inr: newRate });
+    }
+
     return jsonResponse_({ status: "error", message: "Unsupported action: " + action });
   } catch (err) {
     return jsonResponse_({ status: "error", message: String(err) });

@@ -197,6 +197,16 @@ async def start_call() -> dict[str, Any]:
     }
 
 
+async def _auto_sync_call_bg(session_id: str, delay_sec: float = 2.0) -> None:
+    """Auto-sync call MP3, PDF transcript & client details into Google Sheet after each turn."""
+    try:
+        if delay_sec > 0:
+            await asyncio.sleep(delay_sec)
+        await asyncio.to_thread(call_archive.sync_call_to_google_sheet, session_id)
+    except Exception as exc:
+        print(f"[sheet-auto-sync] warning: {exc}")
+
+
 @app.post("/api/call/text")
 async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
     user_text = req.text.strip()
@@ -248,6 +258,7 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
         tts_ms=0,
         agent_audio=audio_url or "",
     )
+    asyncio.create_task(_auto_sync_call_bg(req.session_id, delay_sec=2.2 if req.synthesize_audio else 0.2))
 
     return {
         "session_id": req.session_id,
@@ -326,6 +337,7 @@ async def call_voice_turn(
         caller_audio=f"/api/calls/{session_id}/segment/{caller_seg}" if caller_seg else "",
         agent_audio=f"/api/tts/stream/{clip_id}",
     )
+    asyncio.create_task(_auto_sync_call_bg(session_id, delay_sec=2.5))
 
     return {
         "status": "ok",
@@ -382,7 +394,7 @@ def admin_calls() -> dict[str, Any]:
 
 
 @app.post("/api/admin/calls/{session_id}")
-def admin_update_call_client(session_id: str, req: ClientDetailsRequest) -> dict[str, Any]:
+async def admin_update_call_client(session_id: str, req: ClientDetailsRequest) -> dict[str, Any]:
     updated = db.upsert_call_session(
         session_id,
         caller_name=req.caller_name,
@@ -391,6 +403,7 @@ def admin_update_call_client(session_id: str, req: ClientDetailsRequest) -> dict
         requirement=req.requirement,
         preferred_time=req.preferred_time or None,
     )
+    asyncio.create_task(_auto_sync_call_bg(session_id, delay_sec=0.1))
     return {"status": "updated", "call": updated}
 
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from typing import Any
 
 import requests
@@ -229,19 +230,98 @@ def get_store_info() -> dict[str, str]:
     return out
 
 
-def _sync_google_sheet_rates_if_configured() -> list[dict[str, Any]] | None:
+_SHEETS_CACHE_EXPIRES = 0.0
+_SHEETS_CACHE_RATES: list[dict[str, Any]] | None = None
+
+
+def invalidate_sheets_cache() -> None:
+    global _SHEETS_CACHE_EXPIRES, _SHEETS_CACHE_RATES
+    _SHEETS_CACHE_EXPIRES = 0.0
+    _SHEETS_CACHE_RATES = None
+
+
+def _normalize_sheet_rate_row(r: dict[str, Any], today_str: str, time_str: str) -> dict[str, Any]:
+    metal = str(r.get("metal") or "").strip()
+    purity = str(r.get("purity") or metal).strip()
+    rpg = float(r.get("rate_per_gram") or r.get("rate_per_gram_inr") or 0.0)
+    last_upd = str(r.get("last_updated") or time_str).strip()
+    return {
+        "metal": metal,
+        "purity": purity,
+        "rate_per_gram": rpg,
+        "rate_per_10g": round(rpg * 10, 2),
+        "rate_per_kg": round(rpg * 1000, 2) if "silver" in metal.lower() else None,
+        "making_charges_note": f"Making {r.get('making_charges_percent', 'varies')}% + {r.get('gst_percent', 3)}% GST",
+        "gst_percent": float(r.get("gst_percent") or 3.0),
+        "updated_date": today_str,
+        "updated_time": last_upd,
+        "is_verified": 1,
+        "is_current_today": True,
+    }
+
+
+def _sync_google_sheet_rates_if_configured(force: bool = False) -> list[dict[str, Any]] | None:
+    global _SHEETS_CACHE_EXPIRES, _SHEETS_CACHE_RATES
     url = os.environ.get("GOOGLE_APPS_SCRIPT_URL", "").strip()
     key = os.environ.get("GOOGLE_SHEETS_API_KEY", "").strip()
     if not url or not key:
         return None
+    now = time.monotonic()
+    if not force and _SHEETS_CACHE_RATES is not None and now < _SHEETS_CACHE_EXPIRES:
+        return _SHEETS_CACHE_RATES
     try:
-        r = requests.get(url, params={"key": key}, timeout=4)
+        r = requests.get(url, params={"key": key, "tab": "Today_Rates"}, timeout=5)
         data = r.json()
         if data.get("status") == "ok" and data.get("today_rates"):
-            return data["today_rates"]
+            today_str, time_str, iso_str = now_ist_tuple()
+            normed = [
+                _normalize_sheet_rate_row(row, today_str, time_str)
+                for row in data["today_rates"]
+                if row.get("metal") and (row.get("rate_per_gram") or row.get("rate_per_gram_inr"))
+            ]
+            if normed:
+                _SHEETS_CACHE_RATES = normed
+                _SHEETS_CACHE_EXPIRES = now + 30.0
+                # Mirror fetched Google Sheet prices cleanly into local SQLite backup
+                conn = get_conn()
+                for item in normed:
+                    conn.execute(
+                        """
+                        UPDATE daily_rates
+                        SET rate_per_gram = ?, updated_date = ?, updated_time = ?, updated_iso = ?, is_verified = 1
+                        WHERE metal = ?
+                        """,
+                        (item["rate_per_gram"], today_str, item["updated_time"], iso_str, item["metal"]),
+                    )
+                conn.commit()
+                conn.close()
+                return normed
     except Exception:
-        return None
+        return _SHEETS_CACHE_RATES
     return None
+
+
+def _push_rate_update_to_sheet(metal: str, purity: str, rate_per_gram: float) -> None:
+    url = os.environ.get("GOOGLE_APPS_SCRIPT_URL", "").strip()
+    key = os.environ.get("GOOGLE_SHEETS_API_KEY", "").strip()
+    if not url or not key:
+        return
+    _, time_str, _ = now_ist_tuple()
+    try:
+        requests.post(
+            url,
+            json={
+                "api_key": key,
+                "action": "update_rates",
+                "metal": metal,
+                "purity": purity,
+                "rate_per_gram_inr": float(rate_per_gram),
+                "last_updated": f"Today {time_str}",
+            },
+            timeout=6,
+        )
+    except Exception:
+        pass
 
 
 def rollover_daily_rates_if_new_day() -> int:
@@ -317,6 +397,9 @@ def update_rate(metal: str, rate_per_gram: float, verified: bool = True) -> dict
     conn.commit()
     row = conn.execute("SELECT * FROM daily_rates WHERE metal = ?", (metal,)).fetchone()
     conn.close()
+    invalidate_sheets_cache()
+    if row:
+        _push_rate_update_to_sheet(metal, row["purity"], float(rate_per_gram))
     return dict(row) if row else {}
 
 
