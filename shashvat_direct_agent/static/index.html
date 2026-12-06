@@ -297,22 +297,19 @@
         </div>
 
         <div class="field">
-          <label for="voiceStyle">Voice Persona (One Consistent Voice)</label>
+          <label for="voiceStyle">Voice Persona</label>
           <select id="voiceStyle">
-            <option value="female">Suhani — Consistent Warm Voice (EN / HI / GU)</option>
-            <option value="simran">Simran — Crisp Consistent (EN / HI / GU)</option>
-            <option value="roopa">Roopa — Polite Concierge (EN / HI / GU)</option>
-            <option value="ishita">Ishita — Soft Conversational</option>
-            <option value="male">Shubh — Calm Male (EN / HI / GU)</option>
+            <option value="female">Female — Warm Concierge (EN / HI / GU)</option>
+            <option value="male">Male — Calm Concierge (EN / HI / GU)</option>
           </select>
         </div>
 
         <div class="field">
-          <label for="ttsMode">Audio Engine</label>
+          <label for="ttsMode">Audio Engine (Open Source)</label>
           <select id="ttsMode">
-            <option value="sarvam">Sarvam Live Stream (~0.35s start)</option>
-            <option value="warm">Free Neural Fallback (~1.2s)</option>
-            <option value="fast">Fast Cloud (~0.4s)</option>
+            <option value="auto">Open-Source Auto (Piper ONNX + Neural GU)</option>
+            <option value="piper">Piper Offline ONNX (EN / HI)</option>
+            <option value="edge">Edge Neural (EN / HI / GU)</option>
             <option value="browser">Instant Browser (&lt;50ms)</option>
           </select>
         </div>
@@ -521,19 +518,27 @@
       if (!callActive) {
         btnCallToggle.disabled = true;
         setOrbState("", "Connecting...", "Starting call");
-        const phoneQ = encodeURIComponent(callerPhoneEl.value.trim());
-        const j = await (await fetch(`/api/call/start?caller_phone=${phoneQ}`, { method: "POST", signal: AbortSignal.timeout(10000) })).json();
-        sessionId = j.session_id;
-        callActive = true;
-        btnCallToggle.disabled = false;
-        btnCallToggle.textContent = "End Voice Call";
-        btnCallToggle.className = "call-end";
-        btnHoldSpeak.disabled = false;
-        transcriptEl.replaceChildren();
-        addBubble("agent", j.greeting, "EN", j.audio_url, "en");
-        await playAudio(j.audio_url, j.greeting, "en");
-        if (callActive && handsFreeEl.checked) startVoiceCapture();
-        else if (callActive) setOrbState("", "Connected", "Click Speak or type below");
+        try {
+          const phoneQ = encodeURIComponent(callerPhoneEl.value.trim());
+          const resp = await fetch(`/api/call/start?caller_phone=${phoneQ}`, { method: "POST", signal: AbortSignal.timeout(15000) });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const j = await resp.json();
+          sessionId = j.session_id;
+          callActive = true;
+          btnCallToggle.disabled = false;
+          btnCallToggle.textContent = "End Voice Call";
+          btnCallToggle.className = "call-end";
+          btnHoldSpeak.disabled = false;
+          transcriptEl.replaceChildren();
+          addBubble("agent", j.greeting, "EN", j.audio_url, "en");
+          await playAudio(j.audio_url, j.greeting, "en");
+          if (callActive && handsFreeEl.checked) startVoiceCapture();
+          else if (callActive) setOrbState("", "Connected", "Click Speak or type below");
+        } catch (err) {
+          console.error("Failed to start call:", err);
+          btnCallToggle.disabled = false;
+          setOrbState("", "Connection Failed", "Check server terminal and try again");
+        }
       } else {
         callActive = false;
         if (currentAudio) currentAudio.pause();
@@ -624,13 +629,26 @@
         fd.append("tts_mode", ttsModeEl.value);
         fd.append("voice_style", voiceStyleEl.value);
         fd.append("caller_phone", callerPhoneEl.value.trim() || "webphone-mic");
-        setOrbState("", "Thinking...", "Sarvam STT & Website DB");
-        const j = await (await fetch("/api/call/voice", { method: "POST", body: fd })).json();
-        if (j.status === "ok") {
-          addBubble("caller", j.transcript, `${j.language.toUpperCase()} | STT ${j.latency.stt_ms}ms`);
-          addBubble("agent", j.reply, `${j.language.toUpperCase()} | LLM ${j.latency.llm_ms}ms`, j.audio_url, j.language);
-          latencyPill.textContent = `STT ${j.latency.stt_ms}ms + LLM ${j.latency.llm_ms}ms`;
-          await playAudio(j.audio_url, j.reply, j.language);
+        setOrbState("", "Thinking...", "Whisper STT & Website DB");
+        try {
+          const resp = await fetch("/api/call/voice", {
+            method: "POST",
+            body: fd,
+            signal: AbortSignal.timeout(25000),
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const j = await resp.json();
+          if (j.status === "ok") {
+            addBubble("caller", j.transcript, `${j.language.toUpperCase()} | STT ${j.latency.stt_ms}ms`);
+            addBubble("agent", j.reply, `${j.language.toUpperCase()} | LLM ${j.latency.llm_ms}ms`, j.audio_url, j.language);
+            latencyPill.textContent = `STT ${j.latency.stt_ms}ms + LLM ${j.latency.llm_ms}ms`;
+            await playAudio(j.audio_url, j.reply, j.language);
+          } else {
+            latencyPill.textContent = j.reason === "empty_transcript" ? "Didn't catch that — speak again" : "Ready";
+          }
+        } catch (err) {
+          console.error("Voice turn failed:", err);
+          latencyPill.textContent = `Voice error: ${err?.message || "timeout"}`;
         }
         if (callActive && handsFreeEl.checked) startVoiceCapture();
         else if (callActive) setOrbState("", "Connected", "Tap Speak or type below");
@@ -670,22 +688,30 @@
       if (!q.trim()) return;
       addBubble("caller", q, "Text");
       setOrbState("", "Replying...", "Checking website & rates");
-      const j = await (await fetch("/api/call/text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: sessionId,
-          text: q,
-          language_hint: langHintEl.value,
-          tts_mode: ttsModeEl.value,
-          voice_style: voiceStyleEl.value,
-          synthesize_audio: ttsModeEl.value !== "browser",
-          caller_phone: callerPhoneEl.value.trim() || "webphone",
-        }),
-      })).json();
-      addBubble("agent", j.reply, `${j.language.toUpperCase()} | LLM ${j.latency.llm_ms}ms`, j.audio_url, j.language);
-      latencyPill.textContent = `LLM ${j.latency.llm_ms}ms`;
-      await playAudio(j.audio_url, j.reply, j.language);
+      try {
+        const resp = await fetch("/api/call/text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({
+            session_id: sessionId,
+            text: q,
+            language_hint: langHintEl.value,
+            tts_mode: ttsModeEl.value,
+            voice_style: voiceStyleEl.value,
+            synthesize_audio: ttsModeEl.value !== "browser",
+            caller_phone: callerPhoneEl.value.trim() || "webphone",
+          }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const j = await resp.json();
+        addBubble("agent", j.reply, `${j.language.toUpperCase()} | LLM ${j.latency.llm_ms}ms`, j.audio_url, j.language);
+        latencyPill.textContent = `LLM ${j.latency.llm_ms}ms`;
+        await playAudio(j.audio_url, j.reply, j.language);
+      } catch (err) {
+        console.error("Text turn failed:", err);
+        addBubble("agent", "Sorry, the request timed out or encountered an error. Please try again.", "Error");
+      }
       setOrbState("", callActive ? "Connected" : "Ready to Call", "Ask by voice or text — both respond identically");
     }
 

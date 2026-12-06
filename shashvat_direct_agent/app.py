@@ -1,4 +1,4 @@
-"""Standalone Shashvat Jewels AI Calling Agent (Streaming Audio + Pooled Groq + Exotel WS)."""
+"""Standalone Shashvat Jewels Open-Source AI Calling Agent (Faster-Whisper + Ollama + Piper/Edge + Rare Gemini Fallback)."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ async def _midnight_ist_rollover_loop() -> None:
         try:
             rolled = db.rollover_daily_rates_if_new_day()
             rates = db.get_all_rates()
-            voice_engine._SARVAM_CHUNK_CACHE.clear()
+            voice_engine.clear_tts_cache()
             print(
                 f"[midnight-check] 12:00 AM IST rate check: today={rates['today_ist']} "
                 f"rolled={rolled} current={rates['rate_is_current']}"
@@ -67,12 +67,12 @@ async def lifespan(_app: FastAPI):
     if website_sync.get_website_sync_stats()["products_count"] == 0:
         asyncio.create_task(asyncio.to_thread(website_sync.sync_full_website))
     rollover_task = asyncio.create_task(_midnight_ist_rollover_loop())
-    voice_engine.warmup_connections()
-    await voice_engine.warmup_async_connections()
+    asyncio.create_task(asyncio.to_thread(voice_engine.warmup_connections))
+    asyncio.create_task(asyncio.to_thread(voice_engine.preload_models))
     welcome_file = AUDIO_DIR / "welcome_en.mp3"
     try:
         await voice_engine.synthesize_speech_mp3(
-            OPENING_GREETING_EN, "en", welcome_file, voice_style="female", tts_mode="sarvam"
+            OPENING_GREETING_EN, "en", welcome_file, voice_style="female", tts_mode="auto"
         )
     except Exception as exc:
         print(f"[startup] Welcome audio warm-up warning: {exc}")
@@ -101,7 +101,7 @@ class TextTurnRequest(BaseModel):
     session_id: str = Field(default="default-web-call")
     text: str
     language_hint: str = Field(default="auto")
-    tts_mode: str = Field(default="sarvam")
+    tts_mode: str = Field(default="auto")
     voice_style: str = Field(default="female")
     synthesize_audio: bool = Field(default=True)
     caller_phone: str = Field(default="webphone")
@@ -131,9 +131,14 @@ def health() -> dict[str, Any]:
     wstats = website_sync.get_website_sync_stats()
     return {
         "status": "ok",
-        "mode": "direct_code_agent",
-        "sarvam_enabled": bool(os.environ.get("SARVAM_API_KEY", "").strip()),
-        "gemini_enabled": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "mode": "open_source_direct_agent",
+        "stt_engine": "faster-whisper",
+        "whisper_model": os.environ.get("WHISPER_MODEL", "tiny"),
+        "llm_primary": "ollama",
+        "ollama_model": os.environ.get("OLLAMA_MODEL", "qwen2.5:1.5b"),
+        "ollama_reachable": voice_engine.is_ollama_reachable(),
+        "tts_primary": "piper+edge",
+        "gemini_fallback_enabled": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
         "timezone": rates["timezone"],
         "today_ist": rates["today_ist"],
         "rate_is_current": rates["rate_is_current"],
@@ -220,7 +225,8 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
 
     history = CALL_SESSIONS[req.session_id]
     effective_phone = req.caller_phone.strip() or "webphone"
-    llm_res = voice_engine.generate_reply(
+    llm_res = await asyncio.to_thread(
+        voice_engine.generate_reply,
         history=history,
         user_text=user_text,
         language_hint=req.language_hint,
@@ -265,6 +271,7 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
         agent_audio=audio_url or "",
     )
     asyncio.create_task(_auto_sync_call_bg(req.session_id, delay_sec=2.2 if req.synthesize_audio else 0.2))
+    print(f"[text] sid={req.session_id} lang={lang} llm={llm_res['llm_ms']}ms tools={llm_res['tools_used']}")
 
     return {
         "session_id": req.session_id,
@@ -283,7 +290,7 @@ async def call_voice_turn(
     audio: UploadFile = File(...),
     session_id: str = Form(default="default-voice"),
     language_hint: str = Form(default="auto"),
-    tts_mode: str = Form(default="sarvam"),
+    tts_mode: str = Form(default="auto"),
     voice_style: str = Form(default="female"),
     caller_phone: str = Form(default="webphone-mic"),
 ) -> dict[str, Any]:
@@ -292,8 +299,11 @@ async def call_voice_turn(
     if len(raw_bytes) < 400:
         return {"status": "ignored", "reason": "silence"}
 
-    transcript, detected_lang, stt_ms, stt_provider = voice_engine.transcribe_audio_bytes(
-        raw_bytes, filename=audio.filename or "caller.wav", language_hint=language_hint
+    transcript, detected_lang, stt_ms, stt_provider = await asyncio.to_thread(
+        voice_engine.transcribe_audio_bytes,
+        raw_bytes,
+        filename=audio.filename or "caller.wav",
+        language_hint=language_hint,
     )
     if not transcript or len(transcript.strip()) < 2:
         return {"status": "ignored", "reason": "empty_transcript"}
@@ -306,7 +316,8 @@ async def call_voice_turn(
     )
     history = CALL_SESSIONS[session_id]
     effective_phone = caller_phone.strip() or "webphone-mic"
-    llm_res = voice_engine.generate_reply(
+    llm_res = await asyncio.to_thread(
+        voice_engine.generate_reply,
         history=history,
         user_text=transcript,
         language_hint=effective_hint,
@@ -350,6 +361,7 @@ async def call_voice_turn(
         agent_audio=f"/api/tts/stream/{clip_id}",
     )
     asyncio.create_task(_auto_sync_call_bg(session_id, delay_sec=2.5))
+    print(f"[voice] sid={session_id} stt={stt_ms}ms llm={llm_res['llm_ms']}ms total={total_ms}ms lang={out_lang} text={transcript[:60]!r}")
 
     return {
         "status": "ok",
@@ -374,25 +386,20 @@ def admin_update_rate(req: RateUpdateRequest) -> dict[str, Any]:
     updated = db.update_rate(req.metal, req.rate_per_gram, verified=req.is_verified)
     if not updated:
         raise HTTPException(status_code=404, detail=f"Unknown metal '{req.metal}'")
-    voice_engine._SARVAM_CHUNK_CACHE.clear()
+    voice_engine.clear_tts_cache()
     return {"status": "updated", "rate": updated}
 
 
 @app.post("/api/admin/rates/verify-all")
 def admin_verify_all(req: VerifyAllRatesRequest) -> dict[str, Any]:
     db.set_all_rates_verified(req.verified)
-    voice_engine._SARVAM_CHUNK_CACHE.clear()
+    voice_engine.clear_tts_cache()
     return {"status": "ok", "verified": req.verified}
 
 
 @app.get("/api/admin/callbacks")
 def admin_callbacks() -> dict[str, Any]:
     return {"callbacks": db.list_callbacks(limit=50)}
-
-
-@app.get("/api/admin/logs")
-def admin_logs() -> dict[str, Any]:
-    return {"logs": db.list_call_logs(limit=50)}
 
 
 @app.get("/api/admin/calls")
@@ -487,7 +494,7 @@ def exotel_inbound_applet(request: Request) -> JSONResponse:
 async def exotel_media_ws(
     websocket: WebSocket, call_sid: str = Query(default="exo"), caller: str = Query(default="unknown")
 ) -> None:
-    """Bidirectional Exotel Voicebot WebSocket (8kHz PCM <-> Sarvam STT/LLM/TTS)."""
+    """Bidirectional Exotel Voicebot WebSocket (8kHz PCM <-> Faster-Whisper/Ollama/Piper)."""
     await websocket.accept()
     stream_sid = call_sid
     pcm_buf = bytearray()
@@ -547,13 +554,21 @@ async def exotel_media_ws(
                         pcm_buf.clear()
                         speech_active = False
                         silence_frames = 0
-                        transcript, det_lang, stt_ms, _ = voice_engine.transcribe_audio_bytes(
-                            wav_bytes, filename="exotel.wav", language_hint="auto"
+                        transcript, det_lang, stt_ms, _ = await asyncio.to_thread(
+                            voice_engine.transcribe_audio_bytes,
+                            wav_bytes,
+                            filename="exotel.wav",
+                            language_hint="auto",
                         )
                         if transcript.strip():
                             exo_sid = f"exotel-{call_sid}"
-                            res = voice_engine.generate_reply(
-                                history, transcript, det_lang, caller_phone=caller, session_id=exo_sid
+                            res = await asyncio.to_thread(
+                                voice_engine.generate_reply,
+                                history,
+                                transcript,
+                                det_lang,
+                                caller_phone=caller,
+                                session_id=exo_sid,
                             )
                             history.append({"role": "user", "content": transcript})
                             history.append({"role": "assistant", "content": res["reply"]})

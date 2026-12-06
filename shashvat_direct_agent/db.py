@@ -16,7 +16,113 @@ import website_sync
 
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 DIRECT_DB_PATH = Path(__file__).resolve().parent / "shashvat_receptionist.db"
-LEGACY_DB_PATH = Path(r"I:\jewellery_voice_receptionist\database\jewellery_store.db")
+
+DEFAULT_DIAMOND_INVENTORY: list[dict[str, Any]] = [
+    {
+        "sku": "SHV-SOL-050-EF-VVS1",
+        "category": "solitaire",
+        "shape": "round",
+        "carat": 0.50,
+        "color": "E",
+        "clarity": "VVS1",
+        "cut": "Excellent",
+        "certification": "GIA",
+        "price_inr": 145000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Certified natural solitaire.",
+    },
+    {
+        "sku": "SHV-SOL-100-F-VVS1",
+        "category": "solitaire",
+        "shape": "round",
+        "carat": 1.00,
+        "color": "F",
+        "clarity": "VVS1",
+        "cut": "Excellent",
+        "certification": "GIA",
+        "price_inr": 485000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Certified natural solitaire.",
+    },
+    {
+        "sku": "SHV-SOL-100-E-IF",
+        "category": "solitaire",
+        "shape": "round",
+        "carat": 1.00,
+        "color": "E",
+        "clarity": "IF",
+        "cut": "Ideal",
+        "certification": "GIA",
+        "price_inr": 640000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Certified natural solitaire.",
+    },
+    {
+        "sku": "SHV-SOL-100-G-VS1",
+        "category": "solitaire",
+        "shape": "oval",
+        "carat": 1.00,
+        "color": "G",
+        "clarity": "VS1",
+        "cut": "Excellent",
+        "certification": "IGI",
+        "price_inr": 345000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Certified natural oval solitaire.",
+    },
+    {
+        "sku": "SHV-SOL-150-F-VVS2",
+        "category": "solitaire",
+        "shape": "round",
+        "carat": 1.50,
+        "color": "F",
+        "clarity": "VVS2",
+        "cut": "Excellent",
+        "certification": "GIA",
+        "price_inr": 890000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Certified natural solitaire.",
+    },
+    {
+        "sku": "SHV-RING-075-F-VS1",
+        "category": "ring",
+        "shape": "round",
+        "carat": 0.75,
+        "color": "F",
+        "clarity": "VS1",
+        "cut": "Excellent",
+        "certification": "IGI",
+        "price_inr": 235000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Includes 18K gold solitaire mount.",
+    },
+    {
+        "sku": "SHV-NCK-300-EF-VVS",
+        "category": "necklace",
+        "shape": "round",
+        "carat": 3.00,
+        "color": "E",
+        "clarity": "VVS1",
+        "cut": "Excellent",
+        "certification": "IGI",
+        "price_inr": 385000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Diamond necklace set in 18K gold.",
+    },
+    {
+        "sku": "SHV-LSE-200-GH-VS",
+        "category": "loose_diamond",
+        "shape": "pear",
+        "carat": 2.00,
+        "color": "G",
+        "clarity": "VS2",
+        "cut": "Very Good",
+        "certification": "GIA",
+        "price_inr": 720000,
+        "in_stock": True,
+        "notes": "Excluding 3% GST and making charges. Loose natural diamond stone.",
+    },
+]
 
 
 def now_ist_tuple() -> tuple[str, str, str]:
@@ -41,8 +147,10 @@ def format_inr_spoken(amount: float | int) -> str:
 
 def get_conn() -> sqlite3.Connection:
     DIRECT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DIRECT_DB_PATH)
+    conn = sqlite3.connect(DIRECT_DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     return conn
 
 
@@ -151,24 +259,13 @@ def init_db() -> None:
         "sales_contacts": "Munjal (+91 6357941909, munjal@shashvatjewels.com) and Jigar (+91 6357941926, jigar@shashvatjewels.com)",
         "email": "munjal@shashvatjewels.com",
     }
-    if LEGACY_DB_PATH.exists():
-        try:
-            lconn = sqlite3.connect(LEGACY_DB_PATH)
-            lconn.row_factory = sqlite3.Row
-            for r in lconn.execute("SELECT key, value FROM store_info").fetchall():
-                if r["key"] not in {"store_name", "website", "address", "sales_contacts", "email"}:
-                    defaults_store[r["key"]] = r["value"]
-            lconn.close()
-        except Exception:
-            pass
-
     for k, v in defaults_store.items():
         if k in {"store_name", "website", "address", "sales_contacts", "email"}:
             conn.execute("INSERT OR REPLACE INTO store_info (key, value) VALUES (?, ?)", (k, str(v)))
         else:
             conn.execute("INSERT OR IGNORE INTO store_info (key, value) VALUES (?, ?)", (k, str(v)))
 
-    # Seed today's initial rates (pull base numbers from legacy DB if empty, preserving IST today)
+    # Seed today's initial rates if empty
     rate_count = conn.execute("SELECT COUNT(*) FROM daily_rates").fetchone()[0]
     if rate_count == 0:
         seed_rates = {
@@ -178,17 +275,6 @@ def init_db() -> None:
             "gold_14k": ("14K Gold (585)", 4580.0),
             "silver_999": ("999 Fine Silver", 95.0),
         }
-        if LEGACY_DB_PATH.exists():
-            try:
-                lconn = sqlite3.connect(LEGACY_DB_PATH)
-                lconn.row_factory = sqlite3.Row
-                for r in lconn.execute("SELECT metal, rate_per_gram FROM daily_rates").fetchall():
-                    if r["metal"] in seed_rates:
-                        purity_lbl, _ = seed_rates[r["metal"]]
-                        seed_rates[r["metal"]] = (purity_lbl, float(r["rate_per_gram"]))
-                lconn.close()
-            except Exception:
-                pass
         for metal, (purity, rpg) in seed_rates.items():
             conn.execute(
                 """
@@ -199,11 +285,6 @@ def init_db() -> None:
             )
 
     if conn.execute("SELECT COUNT(*) FROM diamond_inventory").fetchone()[0] == 0:
-        from sys import path as sys_path
-
-        sys_path.insert(0, r"I:\Dograh\shashvat_api")
-        from price_service import DEFAULT_DIAMOND_INVENTORY
-
         for d in DEFAULT_DIAMOND_INVENTORY:
             conn.execute(
                 """
@@ -328,6 +409,13 @@ def rollover_daily_rates_if_new_day() -> int:
     """At 12:00 AM IST, roll forward verified rates continuously unless modified via /admin or marked unavailable."""
     today_str, _, iso_str = now_ist_tuple()
     conn = get_conn()
+    needs_rollover = conn.execute(
+        "SELECT 1 FROM daily_rates WHERE is_verified = 1 AND updated_date < ? LIMIT 1",
+        (today_str,),
+    ).fetchone()
+    if not needs_rollover:
+        conn.close()
+        return 0
     cur = conn.execute(
         """
         UPDATE daily_rates
@@ -501,21 +589,7 @@ def lookup_diamond_or_product(
                 continue
         matches.append(d)
 
-    legacy_products = []
-    if LEGACY_DB_PATH.exists():
-        try:
-            lconn = sqlite3.connect(LEGACY_DB_PATH)
-            lconn.row_factory = sqlite3.Row
-            rows = [dict(r) for r in lconn.execute("SELECT name, category, metal, purity, weight_grams, estimated_price, description FROM products").fetchall()]
-            lconn.close()
-            if q_tokens:
-                legacy_products = [r for r in rows if any(tok in str(r).lower() for tok in q_tokens)][:5]
-            elif not matches:
-                legacy_products = rows[:5]
-        except Exception:
-            pass
-
-    if not matches and not legacy_products:
+    if not matches:
         return {
             "status": "not_found",
             "message": "Particular design or exact diamond specification is not confirmed in live inventory. Offer to arrange confirmation or callback from our store team.",
@@ -530,7 +604,6 @@ def lookup_diamond_or_product(
             }
             for m in matches[:4]
         ],
-        "catalog_products": legacy_products,
         "note": "Exact availability & final making/GST charges confirmed by our store team.",
     }
 
@@ -737,13 +810,6 @@ def log_call_turn(
         language=language,
         action_status=action if action != "CONTINUE" else None,
     )
-
-
-def list_call_logs(limit: int = 50) -> list[dict[str, Any]]:
-    conn = get_conn()
-    rows = [dict(r) for r in conn.execute("SELECT * FROM call_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
-    conn.close()
-    return rows
 
 
 def get_call_record(session_id: str) -> dict[str, Any] | None:

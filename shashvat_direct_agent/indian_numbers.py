@@ -229,7 +229,7 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = s.replace("ગહનાઓ", "દાગીના").replace("ગહના", "દાગીના")
         s = s.replace("લેબ-ગ્રોઇન", "લેબ-ગ્રોન").replace("લેબ ગ્રોઇન", "લેબ-ગ્રોન").replace("ગrown", "ગ્રોન")
     else:
-        s = re.sub(r"(?:\bGST\b|जी\s+एस\s+ટી|जीएसटी|जी\s+एस\s+टी)", gst_w, s, flags=re.I)
+        s = re.sub(r"(?:\bGST\b|जी\s+एस\s+टी|जीएसटी)", gst_w, s, flags=re.I)
         s = re.sub(r"\bGIA\b", "जी.आई.ए.", s, flags=re.I)
         s = re.sub(r"\bIGI\b", "आई.जी.आई.", s, flags=re.I)
         s = re.sub(r"\bCVD\b", "सी.वी.डी.", s, flags=re.I)

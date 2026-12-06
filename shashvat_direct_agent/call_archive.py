@@ -7,6 +7,7 @@ import html
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -27,12 +28,6 @@ PDFS_DIR = AUDIO_CACHE_DIR / "pdfs"
 
 for _d in (CALLS_SEGMENTS_DIR, RECORDINGS_DIR, PDFS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
-
-EDGE_PATHS = [
-    Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-    Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-    Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-]
 
 _ARCHIVE_LOCKS: dict[str, threading.Lock] = {}
 _ARCHIVE_LOCKS_GUARD = threading.Lock()
@@ -217,6 +212,14 @@ def _pillow_fallback_pdf(record: dict[str, Any], out_pdf: Path) -> None:
     img.save(str(out_pdf), "PDF", resolution=150.0)
 
 
+def _find_headless_browser() -> str | None:
+    for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "msedge"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
 def build_call_transcript_pdf(session_id: str) -> Path | None:
     """Render full multilingual call details + chat transcript as a crisp PDF file."""
     record = db.get_call_record(session_id)
@@ -226,8 +229,8 @@ def build_call_transcript_pdf(session_id: str) -> Path | None:
     out_pdf = PDFS_DIR / f"transcript_{sid}.pdf"
     html_content = _render_call_html(record)
 
-    edge_exe = next((p for p in EDGE_PATHS if p.exists()), None)
-    if edge_exe:
+    browser_exe = _find_headless_browser()
+    if browser_exe:
         with tempfile.TemporaryDirectory(prefix="shashvat_pdf_") as tmp_dir:
             html_file = Path(tmp_dir) / f"{sid}.html"
             tmp_pdf = Path(tmp_dir) / f"{sid}.pdf"
@@ -235,7 +238,7 @@ def build_call_transcript_pdf(session_id: str) -> Path | None:
             try:
                 subprocess.run(
                     [
-                        str(edge_exe),
+                        browser_exe,
                         "--headless=new",
                         "--disable-gpu",
                         "--no-pdf-header-footer",
@@ -250,22 +253,13 @@ def build_call_transcript_pdf(session_id: str) -> Path | None:
                 if tmp_pdf.exists() and tmp_pdf.stat().st_size > 500:
                     out_pdf.write_bytes(tmp_pdf.read_bytes())
             except Exception as exc:
-                print(f"[pdf] Headless Edge fallback to Pillow: {exc}")
+                print(f"[pdf] Headless browser fallback to Pillow: {exc}")
 
     if not out_pdf.exists() or out_pdf.stat().st_size < 500:
         _pillow_fallback_pdf(record, out_pdf)
 
     db.upsert_call_session(session_id, pdf_filename=out_pdf.name)
     return out_pdf
-
-
-def format_plain_chat_transcript(record: dict[str, Any]) -> str:
-    lines = []
-    for i, t in enumerate(record.get("turns") or [], start=1):
-        ts = (t.get("created_at") or "").replace("T", " ").replace("+05:30", "")
-        lines.append(f"[{ts}] Caller: {t.get('caller_text', '')}")
-        lines.append(f"[{ts}] Ishita: {t.get('assistant_reply', '')}")
-    return "\n".join(lines)
 
 
 def sync_call_to_google_sheet(session_id: str) -> dict[str, Any]:
