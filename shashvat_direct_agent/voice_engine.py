@@ -292,33 +292,64 @@ def warmup_connections() -> None:
             pass
 
 
-def detect_language_code(text: str, stt_lang_hint: str | None = None) -> str:
+def detect_language_code(
+    text: str, stt_lang_hint: str | None = None, fallback_lang: str | None = None
+) -> str:
+    # 1. Native Unicode script takes top priority
     if re.search(r"[\u0A80-\u0AFF]", text):
         return "gu"
     if re.search(r"[\u0900-\u097F]", text):
         return "hi"
 
-    low = text.lower()
+    low = text.lower().strip()
+    # 2. Explicit language switch requests by caller
+    if re.search(r"\b(hindi\s+(?:me|mein|mai|batao|bolo)|in\s+hindi|speak\s+hindi)\b", low):
+        return "hi"
+    if re.search(r"\b(gujarati\s+(?:ma|me|mein|bolo)|in\s+gujarati|speak\s+gujarati)\b", low):
+        return "gu"
+    if re.search(r"\b(in\s+english|speak\s+english|english\s+please)\b", low):
+        return "en"
+
+    # 3. Romanized Gujarati / Gujlish cues
     if re.search(
-        r"\b(ketlo|ketlu|ketla|aaje|sonano|sonanu|sona\s+no|chhe|che|tamare|tamaru|maru|kem|shu|joiye|bhav|kyare|rakho|apso|nathi|malse|chandi)\b",
+        r"\b(ketlo|ketlu|ketla|ketli|aaje|kale|atyare|sonano|sonanu|sonani|chhe|che|chho|tamare|tamaru|tamne|maru|mane|kem|shu|su|joiye|jove|bhav|kyare|kyaa|rakho|apso|aapo|nathi|malse|rupiyo|batavo|kemcho|gujarati|saras|barabar|karvu)\b",
         low,
     ):
         return "gu"
+
+    # 4. Romanized Hindi / Hinglish cues
     if re.search(
-        r"\b(kya|hai|hain|kitna|kitne|sone|sona|aaj|chahiye|batao|bataiye|bhaiya|didi|mera|naam|bilkul|aapke|aapka|chal|raha|mein|haan|nahi|kahan|kaise|karna|chandi)\b",
+        r"\b(kya|hai|hain|ka|ki|ke|ko|mein|kitna|kitne|kitni|sone|sona|chandi|aaj|abhi|chahiye|chhahiye|batao|bataiye|batana|boliye|bolo|bhaiya|didi|mera|meri|naam|bilkul|aap|aapke|aapka|aapko|chal|raha|rahi|haan|hanji|nahi|kahan|kidhar|kaise|karna|bhav|rupaye|rupiya|dikhao|dikhaiye|samjhao|thik|accha|namaste|hindi)\b",
         low,
     ):
         return "hi"
+
+    # 5. Trust STT language code when speaker isn't unmistakably grammatical English
+    hl = (stt_lang_hint or "").lower()
+    pure_en_grammar = bool(
+        re.search(
+            r"\b(what|where|when|why|how|which|who|is|are|was|were|do|does|did|can|could|would|should|tell|show|give|book|want|need|my|your|today|price|rate|gold|silver|diamond|ring|address|timing|return|thank|thanks)\b",
+            low,
+        )
+    )
+    if hl.startswith("gu") and not pure_en_grammar:
+        return "gu"
+    if hl.startswith("hi") and not pure_en_grammar:
+        return "hi"
+
+    # 6. Ultra-short neutral turns ("ok", "yes", "22K") preserve conversation language
+    words = [w for w in re.split(r"\s+", low) if w]
+    if len(words) <= 2 and not pure_en_grammar and fallback_lang in {"gu", "hi", "en"}:
+        return fallback_lang
 
     if re.search(r"[a-zA-Z]{2,}", text):
         return "en"
 
-    hl = (stt_lang_hint or "").lower()
     if hl.startswith("gu"):
         return "gu"
     if hl.startswith("hi"):
         return "hi"
-    return "en"
+    return fallback_lang if fallback_lang in {"gu", "hi", "en"} else "en"
 
 
 def transcribe_audio_bytes(
@@ -441,7 +472,18 @@ def generate_reply(
     session_id: str = "",
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    detected_lang = detect_language_code(user_text) if language_hint == "auto" else language_hint
+    last_assistant_lang = None
+    for m in reversed(history[-4:]):
+        if m.get("role") in ("user", "assistant") and m.get("content"):
+            last_assistant_lang = detect_language_code(str(m["content"]))
+            break
+    hint_param = None if language_hint in ("auto", "", None) else language_hint
+    detected_lang = detect_language_code(user_text, stt_lang_hint=hint_param, fallback_lang=last_assistant_lang)
+    if language_hint not in ("auto", "", None) and language_hint != detected_lang and len(user_text.split()) > 2:
+        # Caller explicitly used clear script/words of a new language mid-call -> honor the switch immediately!
+        pass
+    elif language_hint not in ("auto", "", None) and not re.search(r"[\u0900-\u0AFF]", user_text):
+        detected_lang = detect_language_code(user_text, stt_lang_hint=language_hint, fallback_lang=language_hint)
     store_info = db.get_store_info()
     inline_grams = _extract_inline_weight_grams(user_text)
     rate_bundle = db.verify_and_calculate_rate(
@@ -676,6 +718,11 @@ def _devanagari_to_gujarati_phonetic(text: str) -> str:
 
 def _normalize_for_speech(text: str, lang: str, for_gujarati_voice: bool = False) -> str:
     spoken = humanize_indian_text(text, lang)
+    if lang == "en":
+        # Authentic Indian jewellery pronunciation: '24 keret' instead of hard US 'kaa-rat'
+        spoken = re.sub(r"\b(?:karats?|carats?)\b", "keret", spoken, flags=re.I)
+        # Read 6-digit Indian pincode cleanly in pairs/digits instead of 3 lakh 94 thousand
+        spoken = re.sub(r"\b(\d{3})(\d{3})\b", r"\1 \2", spoken)
     if lang in ("hi", "hinglish") and for_gujarati_voice:
         spoken = _devanagari_to_gujarati_phonetic(spoken)
     return spoken

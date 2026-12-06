@@ -146,7 +146,7 @@ def init_db() -> None:
     defaults_store = {
         "store_name": "Shashvat Jewels PVT LTD. (Classic Grown Diamonds)",
         "website": "https://shashvatjewels.com/",
-        "address": "L 14-18, M 8-12, Gem and Jewellery Park, Gujarat Hira Bourse, Icchapore, Bhatpore, Surat, Gujarat 394510, India (Offices in New York, Antwerp, Hong Kong, Surat)",
+        "address": "L 14 to 18, M 8 to 12, Gem and Jewellery Park, Gujarat Hira Bourse, Icchapore, Bhatpore, Surat, Gujarat, 394510 (Offices in New York, Antwerp, Hong Kong, Surat)",
         "timings": "Monday to Saturday, 10:00 AM to 8:00 PM IST (Sunday Closed)",
         "sales_contacts": "Munjal (+91 6357941909, munjal@shashvatjewels.com) and Jigar (+91 6357941926, jigar@shashvatjewels.com)",
         "email": "munjal@shashvatjewels.com",

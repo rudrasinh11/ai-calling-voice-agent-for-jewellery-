@@ -174,9 +174,11 @@ function doPost(e) {
           "Language",
           "Outcome",
           "Recording_Link",
-          "Transcript_PDF_Link",
-          "Full_Chat_Transcript"
+          "Transcript_PDF_Link"
         ]);
+      } else if (logSheet.getLastColumn() >= 12 && String(logSheet.getRange(1, 12).getValue()).trim() === "Full_Chat_Transcript") {
+        // Remove legacy text transcript column from Google Sheet when PDF link is present
+        logSheet.deleteColumn(12);
       }
 
       var sid = String(body.session_id || body.call_id || Utilities.getUuid().slice(0, 12));
@@ -198,8 +200,7 @@ function doPost(e) {
         body.language || "en",
         body.call_action || "completed",
         recDriveUrl,
-        pdfDriveUrl,
-        body.transcript_text || body.summary || ""
+        pdfDriveUrl
       ];
 
       var existingRow = findRowBySessionId_(logSheet, sid);
@@ -291,7 +292,7 @@ function setupDefaultTabsAndKey() {
     logSheet.appendRow([
       "Timestamp_IST", "Session_ID", "Client_Name", "Contact_Number", "Short_Address",
       "Requirement", "Preferred_Time", "Language", "Outcome",
-      "Recording_Link", "Transcript_PDF_Link", "Full_Chat_Transcript"
+      "Recording_Link", "Transcript_PDF_Link"
     ]);
   }
 

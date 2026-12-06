@@ -292,7 +292,11 @@ async def call_voice_turn(
         return {"status": "ignored", "reason": "empty_transcript"}
 
     caller_seg = call_archive.save_turn_audio_segment(session_id, "caller", "wav", raw_bytes)
-    effective_hint = detected_lang if language_hint == "auto" else language_hint
+    effective_hint = (
+        language_hint
+        if language_hint != "auto"
+        else (detected_lang if len(transcript.split()) > 2 or detected_lang in {"gu", "hi"} else "auto")
+    )
     history = CALL_SESSIONS[session_id]
     llm_res = voice_engine.generate_reply(
         history=history,

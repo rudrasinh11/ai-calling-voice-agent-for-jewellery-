@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from typing import Any
 
 import httpx
@@ -14,6 +16,32 @@ import httpx
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 DIRECT_DB_PATH = Path(__file__).resolve().parent / "shashvat_receptionist.db"
 BASE_URL = "https://shashvatjewels.com"
+_FX_CACHE: tuple[float, float] = (0.0, 93.10)
+
+
+def get_usd_to_inr_rate() -> float:
+    """Return cached live USD->INR exchange rate so online catalog prices speak in INR."""
+    global _FX_CACHE
+    env_fx = os.environ.get("USD_TO_INR_RATE", "").strip()
+    if env_fx:
+        try:
+            return float(env_fx)
+        except Exception:
+            pass
+    exp, cached_rate = _FX_CACHE
+    now = time.monotonic()
+    if now < exp:
+        return cached_rate
+    try:
+        r = httpx.get("https://open.er-api.com/v6/latest/USD", timeout=4.0)
+        inr = float((r.json().get("rates") or {}).get("INR") or 0)
+        if 50.0 < inr < 200.0:
+            _FX_CACHE = (now + 21600.0, inr)
+            return inr
+    except Exception:
+        pass
+    _FX_CACHE = (now + 1800.0, cached_rate)
+    return cached_rate
 
 WEBSITE_PAGES_TO_SYNC: list[tuple[str, str]] = [
     ("/aboutus", "About Us & Classic Grown Diamonds"),
@@ -263,9 +291,12 @@ def search_website_database(query: str, limit: int = 5) -> dict[str, Any]:
         if score > 0:
             scored_prods.append((score, p))
 
+    fx_rate = get_usd_to_inr_rate()
     scored_prods.sort(key=lambda pair: (-pair[0], pair[1]["retail_price_usd"]))
     matched_prods = []
     for _, p in scored_prods[:limit]:
+        retail_inr = int(round((float(p["retail_price_usd"] or 0) * fx_rate) / 100.0) * 100)
+        setting_inr = int(round((float(p["setting_price_usd"] or 0) * fx_rate) / 100.0) * 100)
         matched_prods.append(
             {
                 "item_code": p["item_code"],
@@ -275,12 +306,15 @@ def search_website_database(query: str, limit: int = 5) -> dict[str, Any]:
                 "setting_type": p["setting_type"],
                 "metal_variants": p["metal_variants"],
                 "approx_metal_weight_grams": p["approx_metal_weight"],
+                "retail_price_inr": retail_inr,
+                "setting_price_inr": setting_inr,
                 "retail_price_usd": p["retail_price_usd"],
                 "setting_price_usd": p["setting_price_usd"],
+                "fx_rate_inr": round(fx_rate, 2),
                 "price_note": (
-                    "Full piece price in USD ($)"
+                    "Approximate INR equivalent (full piece); final showroom INR price confirmed by team"
                     if p["has_center_stone"]
-                    else "Price on shashvatjewels.com is in USD ($) and excludes the center stone unless selected separately"
+                    else "Approximate INR equivalent for mounting/setting only (excludes center stone)"
                 ),
                 "url": p["detail_url"],
             }

@@ -125,6 +125,8 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = re.sub(r"\s*/\s*(?:grams?|gms?|g)\b", " per gram", s, flags=re.I)
 
     if fn is None:
+        # Address/number ranges like '14-18' -> '14 to 18' so TTS never says 'one-two'
+        s = re.sub(r"(?<![A-Za-z0-9-])(\d{1,3})\s*[-–—]\s*(\d{1,3})(?![A-Za-z0-9-])", r"\1 to \2", s)
         s = re.sub(
             r"(?:₹|Rs\.?|INR)\s*([0-9][0-9,]*(?:\.[0-9]+)?(?:\s+(?:crores?|lakhs?|thousands?|hundreds?|[0-9]+))*)",
             lambda m: f"{m.group(1).replace(',', '')} rupees",
@@ -150,6 +152,14 @@ def humanize_indian_text(text: str, lang: str) -> str:
             point_w = "પોઇન્ટ" if lang == "gu" else "पॉइंट"
             return f"{w_txt} {point_w} {f_txt}".strip()
         return fn(int(clean)) if clean.isdigit() else num_str
+
+    # 0. Address/number ranges like '14-18', '8-12' -> 'ચૌદ થી અઢાર' / 'चौदह से अठारह'
+    range_joiner = "થી" if lang == "gu" else "से"
+    s = re.sub(
+        r"(?<![A-Za-z0-9-])(\d{1,3})\s*[-–—]\s*(\d{1,3})(?![A-Za-z0-9-])",
+        lambda m: f"{_num_to_words(m.group(1))} {range_joiner} {_num_to_words(m.group(2))}",
+        s,
+    )
 
     # 1. INR currency (₹ / Rs / INR), preserving multi-word mixed numbers like '₹7 હજાર 850'
     def _inr_mixed_repl(m: re.Match[str]) -> str:

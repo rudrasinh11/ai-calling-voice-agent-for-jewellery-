@@ -302,7 +302,6 @@ def sync_call_to_google_sheet(session_id: str) -> dict[str, Any]:
         "call_action": record.get("action_status") or "CONTINUE",
         "recording_url": local_rec_url,
         "transcript_pdf_url": local_pdf_url,
-        "transcript_text": format_plain_chat_transcript(record),
     }
 
     # Attach MP3 recording and PDF transcript in base64 so Code.gs can store actual files in Google Drive
