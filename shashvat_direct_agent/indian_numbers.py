@@ -125,6 +125,9 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = re.sub(r"\s*/\s*(?:grams?|gms?|g)\b", " per gram", s, flags=re.I)
 
     if fn is None:
+        # Remove hyphens inside karat/carat terms ('24-karat' -> '24 carat') BEFORE numeric ranges
+        s = re.sub(r"\b(\d+)\s*(?:[-–—]\s*(?:karats?|carats?|kerets?)|[kK])\b", r"\1 carat", s, flags=re.I)
+        s = re.sub(r"\bkarats?\b", "carat", s, flags=re.I)
         # Address/number ranges like '14-18' -> '14 to 18' so TTS never says 'one-two'
         s = re.sub(r"(?<![A-Za-z0-9-])(\d{1,3})\s*[-–—]\s*(\d{1,3})(?![A-Za-z0-9-])", r"\1 to \2", s)
         s = re.sub(
@@ -136,7 +139,6 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = s.replace("₹", "rupees")
         s = re.sub(r"\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)(?:\s*USD)?", lambda m: f"{_strip_trailing_zeros(m.group(1))} dollars", s, flags=re.I)
         s = re.sub(r"([0-9]+(?:\.[0-9]+)?)\s*%", lambda m: f"{_strip_trailing_zeros(m.group(1))} percent", s)
-        s = re.sub(r"\b(\d+)\s*[kK]\b", r"\1 karat", s)
         s = re.sub(r"\b([0-9]+(?:\.[0-9]+)?)\s*(?:gms?|g)\b", lambda m: f"{_strip_trailing_zeros(m.group(1))} grams", s, flags=re.I)
         s = re.sub(r"\b(rupees)\s+(rupees)\b", r"\1", s, flags=re.I)
         return re.sub(r"\s{2,}", " ", s).strip()

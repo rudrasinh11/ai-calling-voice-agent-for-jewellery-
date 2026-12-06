@@ -89,7 +89,7 @@ IST: {ist_stamp} | CURRENT TURN LANGUAGE: {lang_directive}
 4. **NATURAL SPOKEN PHRASING (ZERO '₹', '%', OR HYPHENATED NUMBERS IN ADDRESSES):**
    - Gujarati -> `"જી ચોક્કસ, આજે બાવીસ કેરેટ સોનાનો ભાવ સાત હજાર બસો રૂપિયા પ્રતિ ગ્રામ છે, મેકિંગ ચાર્જ અને ત્રણ ટકા જી.એસ.ટી. અલગ રહેશે."`
    - Hindi / Hinglish -> `"जी बिल्कुल, आज बाईस कैरेट सोने का रेट सात हजार दो सौ रुपये प्रति ग्राम है, मेकिंग चार्ज और तीन प्रतिशत जी.एस.ટી. अलग रहेगा।"`
-   - English -> `"Sure, today 24 karat gold is 7,850 rupees per gram, plus making charges and 3 percent GST."`
+   - English -> `"Sure, today 24 carat gold is 7,850 rupees per gram, plus making charges and 3 percent GST."`
    - Address phrasing: ALWAYS say `"L 14 to 18, M 8 to 12, Gem and Jewellery Park, Gujarat Hira Bourse, Icchapore, Surat"` (using `"to"` / `"થી"` / `"से"`, NEVER `"14-18"` or `"8-12"`).
    - Always mention making charges and 3 percent GST are separate on EVERY gold/silver/jewellery quote.
    - NEVER abbreviate rupee amounts into decimals like `1.08 lakh` — use exact full words (`એક લાખ આઠ હજાર રૂપિયા` / `एक लाख आठ हजार रुपये`).

@@ -719,8 +719,6 @@ def _devanagari_to_gujarati_phonetic(text: str) -> str:
 def _normalize_for_speech(text: str, lang: str, for_gujarati_voice: bool = False) -> str:
     spoken = humanize_indian_text(text, lang)
     if lang == "en":
-        # Authentic Indian jewellery pronunciation: '24 keret' instead of hard US 'kaa-rat'
-        spoken = re.sub(r"\b(?:karats?|carats?)\b", "keret", spoken, flags=re.I)
         # Read 6-digit Indian pincode cleanly in pairs/digits instead of 3 lakh 94 thousand
         spoken = re.sub(r"\b(\d{3})(\d{3})\b", r"\1 \2", spoken)
     if lang in ("hi", "hinglish") and for_gujarati_voice:
