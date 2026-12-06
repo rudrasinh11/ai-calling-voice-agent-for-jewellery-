@@ -155,12 +155,13 @@ def humanize_indian_text(text: str, lang: str) -> str:
             return f"{w_txt} {point_w} {f_txt}".strip()
         return fn(int(clean)) if clean.isdigit() else num_str
 
-    # 0. Address/number ranges like '14-18', '8-12' -> 'ચૌદ થી અઢાર' / 'चौदह से अठारह'
+    # 0. Address/number ranges like '14-18', '14 to 18', '8-12' -> 'ચૌદ થી અઢાર' / 'चौदह से अठारह'
     range_joiner = "થી" if lang == "gu" else "से"
     s = re.sub(
-        r"(?<![A-Za-z0-9-])(\d{1,3})\s*[-–—]\s*(\d{1,3})(?![A-Za-z0-9-])",
+        r"(?<![A-Za-z0-9-])(\d{1,3})\s*(?:[-–—]|\bto\b)\s*(\d{1,3})(?![A-Za-z0-9-])",
         lambda m: f"{_num_to_words(m.group(1))} {range_joiner} {_num_to_words(m.group(2))}",
         s,
+        flags=re.I,
     )
 
     # 1. INR currency (₹ / Rs / INR), preserving multi-word mixed numbers like '₹7 હજાર 850'
@@ -226,7 +227,7 @@ def humanize_indian_text(text: str, lang: str) -> str:
         s = re.sub(r"\bUSD\b", "ડોલર", s, flags=re.I)
         s = re.sub(r"(?<!\S)બે\s+સો(?!\S)", "બસો", s)
         s = s.replace("ગહનાઓ", "દાગીના").replace("ગહના", "દાગીના")
-        s = s.replace("લેબ-ગ્રોઇન", "લેબ-ગ્રોન").replace("લેબ ગ્રોઇન", "લેબ-ગ્રોન")
+        s = s.replace("લેબ-ગ્રોઇન", "લેબ-ગ્રોન").replace("લેબ ગ્રોઇન", "લેબ-ગ્રોન").replace("ગrown", "ગ્રોન")
     else:
         s = re.sub(r"(?:\bGST\b|जी\s+एस\s+ટી|जीएसटी|जी\s+एस\s+टी)", gst_w, s, flags=re.I)
         s = re.sub(r"\bGIA\b", "जी.आई.ए.", s, flags=re.I)

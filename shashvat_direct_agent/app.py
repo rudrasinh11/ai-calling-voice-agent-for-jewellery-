@@ -580,6 +580,8 @@ async def exotel_media_ws(
 if __name__ == "__main__":
     import uvicorn
 
+import utils.transport
+import utils.session
     port = int(os.environ.get("DIRECT_AGENT_PORT", "8095"))
     # Bind dual-stack IPv6+IPv4 so Windows `http://localhost:8095` never stalls 2.1s on IPv6->IPv4 fallback!
     sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
