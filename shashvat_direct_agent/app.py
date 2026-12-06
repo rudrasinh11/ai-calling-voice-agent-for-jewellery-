@@ -104,6 +104,7 @@ class TextTurnRequest(BaseModel):
     tts_mode: str = Field(default="sarvam")
     voice_style: str = Field(default="female")
     synthesize_audio: bool = Field(default=True)
+    caller_phone: str = Field(default="webphone")
 
 
 class RateUpdateRequest(BaseModel):
@@ -181,13 +182,17 @@ async def stream_tts(clip_id: str) -> Response:
 
 
 @app.post("/api/call/start")
-async def start_call() -> dict[str, Any]:
+async def start_call(caller_phone: str = Query(default="")) -> dict[str, Any]:
     session_id = str(uuid.uuid4())[:12]
     CALL_SESSIONS[session_id] = [{"role": "assistant", "content": OPENING_GREETING_EN}]
     welcome_file = AUDIO_DIR / "welcome_en.mp3"
     if not welcome_file.exists():
         await voice_engine.synthesize_speech_mp3(OPENING_GREETING_EN, "en", welcome_file)
-    db.upsert_call_session(session_id, language="en")
+    db.upsert_call_session(
+        session_id,
+        language="en",
+        caller_phone=caller_phone.strip() if caller_phone.strip() else None,
+    )
     if welcome_file.exists():
         call_archive.save_turn_audio_segment(session_id, "greeting", "mp3", welcome_file.read_bytes())
     return {
@@ -214,11 +219,12 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Empty query")
 
     history = CALL_SESSIONS[req.session_id]
+    effective_phone = req.caller_phone.strip() or "webphone"
     llm_res = voice_engine.generate_reply(
         history=history,
         user_text=user_text,
         language_hint=req.language_hint,
-        caller_phone="webphone",
+        caller_phone=effective_phone,
         session_id=req.session_id,
     )
     reply = llm_res["reply"]
@@ -247,7 +253,7 @@ async def call_text_turn(req: TextTurnRequest) -> dict[str, Any]:
 
     db.log_call_turn(
         session_id=req.session_id,
-        caller_phone="webphone-text",
+        caller_phone=effective_phone,
         language=lang,
         caller_text=user_text,
         assistant_reply=reply,
@@ -279,6 +285,7 @@ async def call_voice_turn(
     language_hint: str = Form(default="auto"),
     tts_mode: str = Form(default="sarvam"),
     voice_style: str = Form(default="female"),
+    caller_phone: str = Form(default="webphone-mic"),
 ) -> dict[str, Any]:
     t_total = time.perf_counter()
     raw_bytes = await audio.read()
@@ -298,11 +305,12 @@ async def call_voice_turn(
         else (detected_lang if len(transcript.split()) > 2 or detected_lang in {"gu", "hi"} else "auto")
     )
     history = CALL_SESSIONS[session_id]
+    effective_phone = caller_phone.strip() or "webphone-mic"
     llm_res = voice_engine.generate_reply(
         history=history,
         user_text=transcript,
         language_hint=effective_hint,
-        caller_phone="webphone-mic",
+        caller_phone=effective_phone,
         session_id=session_id,
     )
     reply = llm_res["reply"]
@@ -329,7 +337,7 @@ async def call_voice_turn(
 
     db.log_call_turn(
         session_id=session_id,
-        caller_phone="webphone-mic",
+        caller_phone=effective_phone,
         language=out_lang,
         caller_text=transcript,
         assistant_reply=reply,
@@ -543,12 +551,15 @@ async def exotel_media_ws(
                             wav_bytes, filename="exotel.wav", language_hint="auto"
                         )
                         if transcript.strip():
-                            res = voice_engine.generate_reply(history, transcript, det_lang, caller_phone=caller)
+                            exo_sid = f"exotel-{call_sid}"
+                            res = voice_engine.generate_reply(
+                                history, transcript, det_lang, caller_phone=caller, session_id=exo_sid
+                            )
                             history.append({"role": "user", "content": transcript})
                             history.append({"role": "assistant", "content": res["reply"]})
                             await _send_pcm_reply(res["reply"], res["language"])
                             db.log_call_turn(
-                                session_id=f"exotel-{call_sid}",
+                                session_id=exo_sid,
                                 caller_phone=caller,
                                 language=res["language"],
                                 caller_text=transcript,
@@ -559,6 +570,7 @@ async def exotel_media_ws(
                                 llm_ms=res["llm_ms"],
                                 tts_ms=0,
                             )
+                            asyncio.create_task(_auto_sync_call_bg(exo_sid, delay_sec=0.5))
             elif ev == "stop":
                 break
     except WebSocketDisconnect:

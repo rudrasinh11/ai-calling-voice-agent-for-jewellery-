@@ -60,6 +60,7 @@ def build_system_prompt(
     website_search_res: dict[str, Any],
     website_stats: dict[str, Any],
     preferred_language_hint: str = "auto",
+    caller_phone: str = "webphone",
 ) -> str:
     now_ist = datetime.now(IST)
     ist_stamp = now_ist.strftime("%Y-%m-%d %I:%M %p IST")
@@ -76,8 +77,19 @@ def build_system_prompt(
         "Match the caller's current message language (Gujarati / Hindi / English) strictly.",
     )
 
+    has_real_phone = bool(
+        caller_phone and caller_phone.strip().lower() not in {"", "unknown", "webphone", "webphone-mic", "webphone-text"}
+    )
+    phone_rule = (
+        f"CALLER PHONE ALREADY CAPTURED VIA CALLER ID: {caller_phone}. NEVER ask the caller for their phone/mobile number! "
+        "To book an appointment/callback, ONLY ask for their Name and Short Address / City, then call `book_callback_request` directly."
+        if has_real_phone
+        else "To book an appointment/callback, ask briefly for Name, Phone, and Short Address / City, then call `book_callback_request`."
+    )
+
     return f"""# HUMAN SHOWROOM RECEPTIONIST — SHASHVAT JEWELS (Classic Grown Diamonds)
 IST: {ist_stamp} | CURRENT TURN LANGUAGE: {lang_directive}
+CALLER ID RULE: {phone_rule}
 
 ## CRITICAL REPLY LENGTH, CURRENCY, SWITCHING & VOICE RULES
 1. **WARM & BRIEF (10 to 20 WORDS MAX):** Answer ONLY what the caller asked in **ONE warm, natural phone sentence**. STOP right there — never ramble.
@@ -97,7 +109,7 @@ IST: {ist_stamp} | CURRENT TURN LANGUAGE: {lang_directive}
    - Use `calculate_gold_or_silver_estimate` for weight estimates (e.g. 10g, 15g, 1 tola = 10g).
    - Use `search_website_database` for shashvatjewels.com catalog products, policies, and custom designs.
    - Use `lookup_diamond_inventory` for loose INR certified solitaires.
-   - Call `book_callback_request` once caller gives Name and Phone (also ask briefly for short address/city if not given yet) to book with Munjal (+91 6357941909) or Jigar (+91 6357941926).
+   - {phone_rule}
    - If caller corrects their name, phone, or address, call `book_callback_request` immediately with the corrected value and confirm briefly in one clean sentence.
    - ONLY call `transfer_to_human_team` if caller EXPLICITLY asks for a person/manager, negotiates discounts, or requests bulk wholesale.
 

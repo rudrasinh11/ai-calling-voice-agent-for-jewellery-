@@ -178,7 +178,7 @@
       border-top: 1px solid var(--border);
     }
     .field label { display: block; font-size: 0.74rem; color: var(--muted); margin-bottom: 0.25rem; }
-    select, input[type="text"] {
+    select, input[type="text"], input[type="tel"] {
       width: 100%; border-radius: 10px; border: 1px solid var(--border);
       background: var(--surface2); color: var(--text); padding: 0.5rem 0.7rem; font: inherit; font-size: 0.84rem;
     }
@@ -282,6 +282,11 @@
         </label>
 
         <div class="field">
+          <label for="callerPhone">Caller Mobile (Auto Caller ID)</label>
+          <input id="callerPhone" type="tel" autocomplete="tel" placeholder="+91 9876543210" value="+91 9876543210" />
+        </div>
+
+        <div class="field">
           <label for="langHint">Language</label>
           <select id="langHint">
             <option value="auto">Auto-Detect (English / Hindi / Gujarati)</option>
@@ -353,6 +358,7 @@
     const btnCallToggle = document.getElementById("btnCallToggle");
     const btnHoldSpeak = document.getElementById("btnHoldSpeak");
     const handsFreeEl = document.getElementById("handsFree");
+    const callerPhoneEl = document.getElementById("callerPhone");
     const langHintEl = document.getElementById("langHint");
     const voiceStyleEl = document.getElementById("voiceStyle");
     const ttsModeEl = document.getElementById("ttsMode");
@@ -514,7 +520,8 @@
       if (!callActive) {
         btnCallToggle.disabled = true;
         setOrbState("", "Connecting...", "Starting call");
-        const j = await (await fetch("/api/call/start", { method: "POST", signal: AbortSignal.timeout(10000) })).json();
+        const phoneQ = encodeURIComponent(callerPhoneEl.value.trim());
+        const j = await (await fetch(`/api/call/start?caller_phone=${phoneQ}`, { method: "POST", signal: AbortSignal.timeout(10000) })).json();
         sessionId = j.session_id;
         callActive = true;
         btnCallToggle.disabled = false;
@@ -615,6 +622,7 @@
         fd.append("language_hint", langHintEl.value);
         fd.append("tts_mode", ttsModeEl.value);
         fd.append("voice_style", voiceStyleEl.value);
+        fd.append("caller_phone", callerPhoneEl.value.trim() || "webphone-mic");
         setOrbState("", "Thinking...", "Sarvam STT & Website DB");
         const j = await (await fetch("/api/call/voice", { method: "POST", body: fd })).json();
         if (j.status === "ok") {
@@ -671,6 +679,7 @@
           tts_mode: ttsModeEl.value,
           voice_style: voiceStyleEl.value,
           synthesize_audio: ttsModeEl.value !== "browser",
+          caller_phone: callerPhoneEl.value.trim() || "webphone",
         }),
       })).json();
       addBubble("agent", j.reply, `${j.language.toUpperCase()} | LLM ${j.latency.llm_ms}ms`, j.audio_url, j.language);

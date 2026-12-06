@@ -124,18 +124,18 @@ ACTION_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "book_callback_request",
-            "description": "Book showroom meeting or callback AFTER caller provides customer_name and contact_number.",
+            "description": "Book showroom meeting or callback after caller provides customer_name (contact_number is already captured automatically from Caller ID when calling).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "customer_name": {"type": "string"},
-                    "contact_number": {"type": "string"},
+                    "contact_number": {"type": "string", "description": "Optional if already captured from Caller ID"},
                     "short_address": {"type": "string", "description": "Short address, area, or city of client"},
                     "requirement": {"type": "string"},
                     "preferred_time": {"type": "string"},
                     "notes": {"type": "string"},
                 },
-                "required": ["customer_name", "contact_number", "requirement"],
+                "required": ["customer_name", "requirement"],
             },
         },
     },
@@ -429,9 +429,16 @@ def _execute_tool(
         return json.dumps(res, ensure_ascii=False), action
 
     if name == "book_callback_request":
+        arg_phone = str(args.get("contact_number") or "").strip()
+        if not arg_phone or arg_phone.lower() in {"unknown", "webphone", "webphone-mic", "webphone-text", "n/a", "none"}:
+            arg_phone = caller_phone
+        if (not arg_phone or arg_phone in {"unknown", "webphone", "webphone-mic", "webphone-text"}) and session_id:
+            rec = db.get_call_record(session_id)
+            if rec and rec.get("caller_phone"):
+                arg_phone = rec["caller_phone"]
         res = db.save_callback_request(
             customer_name=str(args.get("customer_name", "Caller")),
-            contact_number=str(args.get("contact_number", caller_phone)),
+            contact_number=arg_phone,
             requirement=str(args.get("requirement", "Showroom meeting")),
             preferred_time=str(args.get("preferred_time", "During store hours")),
             notes=str(args.get("notes", "")),
@@ -509,6 +516,7 @@ def generate_reply(
         website_search_res=website_search_res,
         website_stats=website_stats,
         preferred_language_hint=detected_lang,
+        caller_phone=caller_phone,
     )
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
