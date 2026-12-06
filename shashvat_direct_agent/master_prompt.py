@@ -13,13 +13,13 @@ IST = timezone(timedelta(hours=5, minutes=30), "IST")
 def _format_live_rates_block(rate_bundle: dict[str, Any]) -> str:
     if rate_bundle.get("status") != "verified":
         return "BULLION RATES: Unverified today. Say rates aren't verified right now and offer to connect Munjal or Jigar."
-    parts = []
+    lines = [f"VERIFIED RATES ({rate_bundle.get('today_ist')} IST) — match the EXACT purity asked (NEVER mix 24K and 22K!):"]
     for r in rate_bundle.get("all_verified_rates", []):
         amt = int(round(float(r["rate_per_gram"])))
         gu_w = humanize_indian_text(f"₹{amt}", "gu")
         hi_w = humanize_indian_text(f"₹{amt}", "hi")
-        parts.append(f"{r['purity']}=Rs {amt}/g (GU: {gu_w} | HI: {hi_w})")
-    out = f"VERIFIED RATES ({rate_bundle.get('today_ist')} IST): " + "; ".join(parts)
+        lines.append(f"- {r['purity']}: Rs {amt} per gram | GU: {gu_w} | HI: {hi_w}")
+    out = "\n".join(lines)
     calc = rate_bundle.get("calculation")
     if calc:
         out += (
@@ -38,8 +38,10 @@ def _format_website_context(search_res: dict[str, Any], sync_stats: dict[str, An
         lines.append("WEBSITE PRODUCTS (ALWAYS QUOTE IN INDIAN RUPEES 'INR' UNLESS CALLER SPECIFICALLY ASKS FOR USD):")
         for p in prods[:3]:
             note = "setting only, no center stone" if "excludes" in p["price_note"] else "complete piece"
+            style = p.get("setting_type") or ""
+            style_tag = f"{style} " if style else ""
             lines.append(
-                f"- {p['item_code']} ({p['title']}, {p['metal']}, {p['approx_metal_weight_grams']}g): "
+                f"- {p['item_code']} ({style_tag}{p['name']} — {p['title']}, {p['metal']}, {p['approx_metal_weight_grams']}g): "
                 f"approx Rs {p['retail_price_inr']:,} INR retail / Rs {p['setting_price_inr']:,} INR setting ({note})"
             )
     if pages:
