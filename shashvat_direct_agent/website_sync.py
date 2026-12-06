@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 from typing import Any
 
@@ -17,6 +18,14 @@ IST = timezone(timedelta(hours=5, minutes=30), "IST")
 DIRECT_DB_PATH = Path(__file__).resolve().parent / "shashvat_receptionist.db"
 BASE_URL = "https://shashvatjewels.com"
 _FX_CACHE: tuple[float, float] = (0.0, 93.10)
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[str, Any] | None = None
+
+
+def invalidate_catalog_cache() -> None:
+    global _CATALOG_CACHE
+    with _CATALOG_LOCK:
+        _CATALOG_CACHE = None
 
 
 def get_usd_to_inr_rate() -> float:
@@ -33,7 +42,7 @@ def get_usd_to_inr_rate() -> float:
     if now < exp:
         return cached_rate
     try:
-        r = httpx.get("https://open.er-api.com/v6/latest/USD", timeout=4.0)
+        r = httpx.get("https://open.er-api.com/v6/latest/USD", timeout=1.2)
         inr = float((r.json().get("rates") or {}).get("INR") or 0)
         if 50.0 < inr < 200.0:
             _FX_CACHE = (now + 21600.0, inr)
@@ -137,36 +146,34 @@ def _parse_float(val: Any) -> float:
         return 0.0
 
 
+def _get_sync_conn() -> sqlite3.Connection:
+    DIRECT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DIRECT_DB_PATH, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=30000;")
+    return conn
+
+
 def sync_full_website(max_pages: int = 150) -> dict[str, Any]:
     """Crawl shashvatjewels.com pages + all paginated JSON products into SQLite."""
     now_iso = datetime.now(IST).isoformat(timespec="seconds")
-    DIRECT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DIRECT_DB_PATH)
-    conn.row_factory = sqlite3.Row
-    ensure_website_tables(conn)
 
     headers_html = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0"}
     headers_ajax = {**headers_html, "X-Requested-With": "XMLHttpRequest"}
 
-    pages_synced = 0
+    pages_to_save: list[tuple[str, str, str, str, str]] = []
     products_map: dict[str, dict[str, Any]] = {}
 
     with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-        # 1. Sync informational / policy / show / custom pages
+        # 1. Sync informational / policy / show / custom pages (no DB lock held during HTTP I/O)
         for path, title in WEBSITE_PAGES_TO_SYNC:
             try:
                 r = client.get(BASE_URL + path, headers=headers_html)
                 if r.status_code == 200:
                     body = _clean_page_body(r.text)
                     if len(body) > 40:
-                        conn.execute(
-                            """
-                            INSERT OR REPLACE INTO website_pages (path, title, url, content, synced_at)
-                            VALUES (?, ?, ?, ?, ?)
-                            """,
-                            (path, title, BASE_URL + path, body, now_iso),
-                        )
-                        pages_synced += 1
+                        pages_to_save.append((path, title, BASE_URL + path, body, now_iso))
             except Exception as exc:
                 print(f"[website_sync] Page {path} error: {exc}")
 
@@ -217,6 +224,17 @@ def sync_full_website(max_pages: int = 150) -> dict[str, Any]:
                     print(f"[website_sync] API {ep} page={pg} error: {exc}")
                     break
 
+    conn = _get_sync_conn()
+    ensure_website_tables(conn)
+    for row in pages_to_save:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO website_pages (path, title, url, content, synced_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            row,
+        )
+
     for rec in products_map.values():
         conn.execute(
             """
@@ -241,55 +259,99 @@ def sync_full_website(max_pages: int = 150) -> dict[str, Any]:
 
     conn.commit()
     conn.close()
+    invalidate_catalog_cache()
     return {
         "status": "synced",
         "source": BASE_URL,
-        "pages_synced": pages_synced,
+        "pages_synced": len(pages_to_save),
         "products_synced": len(products_map),
         "synced_at": now_iso,
     }
 
 
+def _load_catalog_index() -> dict[str, Any]:
+    global _CATALOG_CACHE
+    with _CATALOG_LOCK:
+        if _CATALOG_CACHE is not None:
+            return _CATALOG_CACHE
+        if not DIRECT_DB_PATH.exists():
+            return {"products": [], "pages": [], "last_synced": None}
+        conn = _get_sync_conn()
+        ensure_website_tables(conn)
+        raw_prods = [dict(r) for r in conn.execute("SELECT * FROM website_products").fetchall()]
+        raw_pages = [dict(r) for r in conn.execute("SELECT * FROM website_pages").fetchall()]
+        last_row = conn.execute("SELECT MAX(synced_at) FROM website_products").fetchone()
+        conn.close()
+
+        indexed_prods = []
+        for p in raw_prods:
+            code_low = p["item_code"].lower()
+            code_alnum = re.sub(r"[^a-z0-9]", "", code_low)
+            title_low = p["product_title"].lower()
+            name_low = p["product_name"].lower()
+            slug_low = p["slug"].lower()
+            hay = f"{code_low} {code_alnum} {title_low} {name_low} {p['metal_with_stamp'].lower()} {p['setting_type'].lower()} {slug_low}"
+            indexed_prods.append({
+                "raw": p,
+                "code_low": code_low,
+                "code_alnum": code_alnum,
+                "title_low": title_low,
+                "slug_low": slug_low,
+                "hay": hay,
+            })
+
+        indexed_pages = [
+            {
+                "raw": pg,
+                "title_low": pg["title"].lower(),
+                "content_low": pg["content"].lower(),
+            }
+            for pg in raw_pages
+        ]
+
+        _CATALOG_CACHE = {
+            "products": indexed_prods,
+            "pages": indexed_pages,
+            "last_synced": last_row[0] if last_row else None,
+        }
+        return _CATALOG_CACHE
+
+
 def search_website_database(query: str, limit: int = 5) -> dict[str, Any]:
-    """Search synced shashvatjewels.com products & pages using ranked token matching."""
+    """Search synced shashvatjewels.com products & pages using <1ms in-memory ranked matching."""
     q = (query or "").strip().lower()
-    if not DIRECT_DB_PATH.exists():
-        return {"status": "not_synced", "products": [], "pages": []}
+    idx = _load_catalog_index()
+    all_prods = idx["products"]
+    all_pages = idx["pages"]
+    if not all_prods and not all_pages:
+        return {"status": "not_synced", "products": [], "pages": [], "matching_products": [], "matching_pages": []}
 
-    conn = sqlite3.connect(DIRECT_DB_PATH)
-    conn.row_factory = sqlite3.Row
-    ensure_website_tables(conn)
-    all_prods = [dict(r) for r in conn.execute("SELECT * FROM website_products").fetchall()]
-    all_pages = [dict(r) for r in conn.execute("SELECT * FROM website_pages").fetchall()]
-    conn.close()
-
-    tokens = [t for t in re.split(r"[\s,/?!]+", q) if len(t) >= 2]
-    # Remove stop words so token scoring focuses on real product/policy nouns
-    stop = {"what", "is", "the", "price", "of", "for", "do", "you", "have", "please", "tell", "me", "about", "in", "on", "shashvat", "jewels"}
-    tokens = [t for t in tokens if t not in stop] or tokens
+    raw_tokens = [t for t in re.split(r"[\s,/?!]+", q) if len(t) >= 2]
+    stop = {"what", "is", "the", "price", "of", "for", "do", "you", "have", "please", "tell", "me", "about", "in", "on", "shashvat", "jewels", "your", "are", "how", "can", "get"}
+    tokens = [t for t in raw_tokens if t not in stop] or raw_tokens
+    synonyms = {"refund": "return", "delivery": "shipping", "ship": "shipping", "location": "surat", "where": "surat", "branch": "office", "cvd": "grown", "hpht": "grown"}
+    expanded = list(tokens)
+    for t in tokens:
+        if t in synonyms and synonyms[t] not in expanded:
+            expanded.append(synonyms[t])
 
     scored_prods: list[tuple[int, dict[str, Any]]] = []
-    for p in all_prods:
-        code_low = p["item_code"].lower()
-        code_alnum = re.sub(r"[^a-z0-9]", "", code_low)
-        title_low = p["product_title"].lower()
-        name_low = p["product_name"].lower()
-        hay = f"{code_low} {code_alnum} {title_low} {name_low} {p['metal_with_stamp'].lower()} {p['setting_type'].lower()} {p['slug'].lower()}"
+    for item in all_prods:
         score = 0
-        if q and (q == code_low or q == code_alnum or q in title_low or q in p["slug"].lower()):
+        if q and (q == item["code_low"] or q == item["code_alnum"] or q in item["title_low"] or q in item["slug_low"]):
             score += 100
-        for tok in tokens:
+        for tok in expanded:
             tok_alnum = re.sub(r"[^a-z0-9]", "", tok)
-            if tok == code_low or (tok_alnum and tok_alnum == code_alnum):
+            if tok == item["code_low"] or (tok_alnum and tok_alnum == item["code_alnum"]):
                 score += 95
-            elif tok_alnum and len(tok_alnum) >= 3 and tok_alnum in code_alnum:
+            elif tok_alnum and len(tok_alnum) >= 3 and tok_alnum in item["code_alnum"]:
                 score += 65
-            elif tok in title_low:
+            elif tok in item["title_low"]:
                 score += 20
-            elif tok in hay or (tok_alnum and len(tok_alnum) >= 4 and tok_alnum in hay):
+            elif tok in item["hay"] or (tok_alnum and len(tok_alnum) >= 4 and tok_alnum in item["hay"]):
                 score += 10
         if score > 0:
-            scored_prods.append((score, p))
+            scored_prods.append((score, item["raw"]))
 
     fx_rate = get_usd_to_inr_rate()
     scored_prods.sort(key=lambda pair: (-pair[0], pair[1]["retail_price_usd"]))
@@ -321,24 +383,22 @@ def search_website_database(query: str, limit: int = 5) -> dict[str, Any]:
         )
 
     scored_pages: list[tuple[int, dict[str, Any]]] = []
-    for pg in all_pages:
-        title_l = pg["title"].lower()
-        content_l = pg["content"].lower()
+    for item in all_pages:
         score = 0
-        for tok in tokens:
-            if tok in title_l:
+        for tok in expanded:
+            if tok in item["title_low"]:
                 score += 35
-            if tok in content_l:
-                score += content_l.count(tok) * 4
+            if tok in item["content_low"]:
+                score += item["content_low"].count(tok) * 4
         if score > 0:
-            scored_pages.append((score, pg))
+            scored_pages.append((score, item["raw"]))
 
     scored_pages.sort(key=lambda pair: -pair[0])
     matched_pages = [
         {
             "title": pg["title"],
             "url": pg["url"],
-            "excerpt": pg["content"][:1100],
+            "excerpt": pg["content"][:900],
         }
         for _, pg in scored_pages[:2]
     ]
@@ -353,17 +413,11 @@ def search_website_database(query: str, limit: int = 5) -> dict[str, Any]:
 
 
 def get_website_sync_stats() -> dict[str, Any]:
-    if not DIRECT_DB_PATH.exists():
-        return {"products_count": 0, "pages_count": 0, "last_synced": None}
-    conn = sqlite3.connect(DIRECT_DB_PATH)
-    ensure_website_tables(conn)
-    prods = conn.execute("SELECT COUNT(*), MAX(synced_at) FROM website_products").fetchone()
-    pages = conn.execute("SELECT COUNT(*) FROM website_pages").fetchone()
-    conn.close()
+    idx = _load_catalog_index()
     return {
-        "products_count": int(prods[0] or 0),
-        "pages_count": int(pages[0] or 0),
-        "last_synced": prods[1],
+        "products_count": len(idx["products"]),
+        "pages_count": len(idx["pages"]),
+        "last_synced": idx["last_synced"],
     }
 
 

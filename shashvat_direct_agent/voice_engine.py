@@ -1,32 +1,34 @@
-"""Production Voice Engine: Sarvam Saarika STT + Pooled Groq/Gemini LLM + Sarvam Bulbul v3 Single-Voice TTS."""
+"""Open-Source Voice Engine: Fast Faster-Whisper STT + Local Ollama (Rare Gemini Fallback) + Piper/Edge TTS."""
 
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections.abc import AsyncIterator
+import io
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import threading
 import time
 from typing import Any
 
 import aiohttp
+import av
 import edge_tts
-from groq import Groq
 import httpx
+import numpy as np
 from openai import OpenAI
-import websockets
+import wave
 
 import db
 from indian_numbers import humanize_indian_text
 from master_prompt import build_system_prompt
 import website_sync
 
-LEGACY_ENV_PATH = Path(r"I:\jewellery_voice_receptionist\.env")
 LOCAL_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+PIPER_MODELS_DIR = Path(__file__).resolve().parent / "models" / "piper"
 
 
 def _load_env_file(path: Path) -> None:
@@ -39,70 +41,25 @@ def _load_env_file(path: Path) -> None:
         k, v = line.split("=", 1)
         k = k.strip()
         v = v.strip().strip('"').strip("'")
-        if k and v and k not in os.environ:
+        if k and v and not v.startswith(("your_", "change_me")) and k not in os.environ:
             os.environ[k] = v
 
 
 _load_env_file(LOCAL_ENV_PATH)
-_load_env_file(LEGACY_ENV_PATH)
 
-SARVAM_SPEAKERS = {
-    "female": "suhani",
-    "suhani": "suhani",
-    "simran": "simran",
-    "roopa": "roopa",
-    "ishita": "ishita",
-    "priya": "priya",
-    "male": "shubh",
-    "shubh": "shubh",
+PIPER_VOICES = {
+    ("en", "female"): os.environ.get("PIPER_EN_FEMALE_VOICE", "en_US-amy-medium"),
+    ("en", "male"): os.environ.get("PIPER_EN_MALE_VOICE", "en_US-ryan-medium"),
+    ("hi", "female"): os.environ.get("PIPER_HI_FEMALE_VOICE", "hi_IN-priyamvada-medium"),
+    ("hi", "male"): os.environ.get("PIPER_HI_MALE_VOICE", "hi_IN-rohan-medium"),
 }
 
-SARVAM_LANG_MAP = {
-    "en": "en-IN",
-    "hi": "hi-IN",
-    "hinglish": "hi-IN",
-    "gu": "gu-IN",
-}
-
-# Edge-TTS zero-cost fallback keeping ONE voice per gender across EN/HI/GU
-EDGE_FALLBACK_PRESETS = {
+EDGE_VOICES = {
     "female": {"voice": "gu-IN-DhwaniNeural", "rate": "+0%", "pitch": "-1Hz"},
-    "ishita": {"voice": "gu-IN-DhwaniNeural", "rate": "+0%", "pitch": "-1Hz"},
-    "suhani": {"voice": "gu-IN-DhwaniNeural", "rate": "+0%", "pitch": "+0Hz"},
-    "simran": {"voice": "gu-IN-DhwaniNeural", "rate": "+0%", "pitch": "-1Hz"},
-    "priya": {"voice": "gu-IN-DhwaniNeural", "rate": "+0%", "pitch": "-1Hz"},
     "male": {"voice": "gu-IN-NiranjanNeural", "rate": "+0%", "pitch": "-2Hz"},
-    "shubh": {"voice": "gu-IN-NiranjanNeural", "rate": "+0%", "pitch": "-2Hz"},
 }
 
 ACTION_TOOLS_SCHEMA: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "search_website_database",
-            "description": "Search shashvatjewels.com synced 503 products (rings, earrings, pendants, bracelets, SKUs, USD prices) and pages.",
-            "parameters": {
-                "type": "object",
-                "properties": {"query": {"type": "string"}},
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "calculate_gold_or_silver_estimate",
-            "description": "Calculate exact today IST value for a given weight in grams of 24K, 22K, 18K, 14K gold or Silver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "metal_or_purity": {"type": "string", "description": "e.g., 24K, 22K, 18K, 14K, or Silver"},
-                    "weight_grams": {"type": "number", "description": "Weight in grams (note 1 tola = 10 grams)"},
-                },
-                "required": ["metal_or_purity", "weight_grams"],
-            },
-        },
-    },
     {
         "type": "function",
         "function": {
@@ -125,16 +82,15 @@ ACTION_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "book_callback_request",
-            "description": "Book showroom meeting or callback after caller provides customer_name (contact_number is already captured automatically from Caller ID when calling).",
+            "description": "Book showroom meeting or callback after caller provides customer_name.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "customer_name": {"type": "string"},
-                    "contact_number": {"type": "string", "description": "Optional if already captured from Caller ID"},
-                    "short_address": {"type": "string", "description": "Short address, area, or city of client"},
+                    "contact_number": {"type": "string"},
+                    "short_address": {"type": "string"},
                     "requirement": {"type": "string"},
                     "preferred_time": {"type": "string"},
-                    "notes": {"type": "string"},
                 },
                 "required": ["customer_name", "requirement"],
             },
@@ -154,20 +110,60 @@ ACTION_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
 ]
 
-_GROQ_CLIENT: Groq | None = None
+_OLLAMA_CLIENT: OpenAI | None = None
 _GEMINI_CLIENT: OpenAI | None = None
-_HTTP_ASYNC_CLIENT: httpx.AsyncClient | None = None
-_HTTP_SYNC_CLIENT: httpx.Client | None = None
+_WHISPER_MODEL: Any = None
+_WHISPER_LOCK = threading.Lock()
+_PIPER_VOICE_CACHE: dict[str, Any] = {}
+_PIPER_LOCK = threading.Lock()
+_TTS_CHUNK_CACHE: dict[tuple[str, str, str], bytes] = {}
+_OLLAMA_HEALTH_CACHE: tuple[float, bool] = (0.0, False)
+_OOS_COUNTER = 0
 
 
-def _get_groq_client() -> Groq | None:
-    global _GROQ_CLIENT
-    api_key = os.environ.get("GROQ_API_KEY", "").strip()
-    if not api_key:
-        return None
-    if _GROQ_CLIENT is None:
-        _GROQ_CLIENT = Groq(api_key=api_key, timeout=3.5, max_retries=0)
-    return _GROQ_CLIENT
+def clear_tts_cache() -> None:
+    _TTS_CHUNK_CACHE.clear()
+
+
+def _ollama_base_url() -> str:
+    return os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1").rstrip("/")
+
+
+def _ollama_model_name() -> str:
+    return os.environ.get("OLLAMA_MODEL", "qwen2.5:1.5b").strip() or "qwen2.5:1.5b"
+
+
+def _gemini_model_name() -> str:
+    return os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+
+
+def is_ollama_reachable(force: bool = False) -> bool:
+    global _OLLAMA_HEALTH_CACHE
+    now = time.monotonic()
+    exp, cached = _OLLAMA_HEALTH_CACHE
+    if not force and now < exp:
+        return cached
+    base = _ollama_base_url()
+    tags_url = base[:-3] + "/api/tags" if base.endswith("/v1") else f"{base}/api/tags"
+    ok = False
+    try:
+        ok = httpx.get(tags_url, timeout=0.6).status_code == 200
+    except Exception:
+        ok = False
+    _OLLAMA_HEALTH_CACHE = (now + 15.0, ok)
+    return ok
+
+
+def _get_ollama_client() -> OpenAI:
+    global _OLLAMA_CLIENT
+    if _OLLAMA_CLIENT is None:
+        _OLLAMA_CLIENT = OpenAI(
+            base_url=_ollama_base_url(),
+            api_key=os.environ.get("OLLAMA_API_KEY", "ollama"),
+            timeout=7.0,
+            max_retries=0,
+        )
+    return _OLLAMA_CLIENT
 
 
 def _get_gemini_client() -> OpenAI | None:
@@ -179,131 +175,89 @@ def _get_gemini_client() -> OpenAI | None:
         _GEMINI_CLIENT = OpenAI(
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             api_key=api_key,
-            timeout=12.0,
+            timeout=15.0,
+            max_retries=0,
         )
     return _GEMINI_CLIENT
 
 
-def _get_async_http() -> httpx.AsyncClient:
-    global _HTTP_ASYNC_CLIENT
-    if _HTTP_ASYNC_CLIENT is None:
-        _HTTP_ASYNC_CLIENT = httpx.AsyncClient(timeout=15.0, follow_redirects=True)
-    return _HTTP_ASYNC_CLIENT
+def _cuda_runtime_available() -> bool:
+    try:
+        import ctypes
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() <= 0:
+            return False
+        ctypes.CDLL("libcublas.so.12")
+        return True
+    except Exception:
+        return False
 
 
-def _get_sync_http() -> httpx.Client:
-    global _HTTP_SYNC_CLIENT
-    if _HTTP_SYNC_CLIENT is None:
-        _HTTP_SYNC_CLIENT = httpx.Client(timeout=12.0, follow_redirects=True)
-    return _HTTP_SYNC_CLIENT
+def _get_whisper_model(force_cpu: bool = False):
+    global _WHISPER_MODEL
+    if not force_cpu and _WHISPER_MODEL is not None:
+        return _WHISPER_MODEL
+    with _WHISPER_LOCK:
+        if not force_cpu and _WHISPER_MODEL is not None:
+            return _WHISPER_MODEL
+        from faster_whisper import WhisperModel
 
-
-_WARM_SARVAM_WS: Any = None
-_WARM_SARVAM_WS_LOCK: asyncio.Lock | None = None
-
-
-async def _open_raw_sarvam_ws():
-    sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
-    if not sarvam_key:
-        return None
-    return await websockets.connect(
-        "wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v3&send_completion_event=true",
-        additional_headers={"Api-Subscription-Key": sarvam_key},
-        open_timeout=5.0,
-        ping_interval=20.0,
-    )
-
-
-async def _replenish_warm_ws() -> None:
-    global _WARM_SARVAM_WS, _WARM_SARVAM_WS_LOCK
-    if _WARM_SARVAM_WS_LOCK is None:
-        _WARM_SARVAM_WS_LOCK = asyncio.Lock()
-    async with _WARM_SARVAM_WS_LOCK:
-        if _WARM_SARVAM_WS is not None:
+        model_size = os.environ.get("WHISPER_MODEL", "tiny").strip() or "tiny"
+        req_device = "cpu" if force_cpu else os.environ.get("WHISPER_DEVICE", "auto").strip().lower()
+        if req_device in ("auto", "cuda") and _cuda_runtime_available():
             try:
-                if getattr(_WARM_SARVAM_WS, "close_code", None) is None:
-                    return
-            except Exception:
-                pass
-        try:
-            _WARM_SARVAM_WS = await _open_raw_sarvam_ws()
-        except Exception as exc:
-            print(f"[warmup] Sarvam WS pre-connect warning: {exc}")
-            _WARM_SARVAM_WS = None
+                print(f"[stt] Loading faster-whisper '{model_size}' on cuda (float16)...")
+                m = WhisperModel(model_size, device="cuda", compute_type="float16")
+                list(m.transcribe(np.zeros(4000, dtype=np.float32), language="en", beam_size=1)[0])
+                _WHISPER_MODEL = m
+                print(f"[stt] faster-whisper '{model_size}' ready on cuda.")
+                return _WHISPER_MODEL
+            except Exception as exc:
+                print(f"[stt] CUDA unavailable ({exc}); switching to CPU int8.")
+
+        print(f"[stt] Loading faster-whisper '{model_size}' on cpu (int8)...")
+        _WHISPER_MODEL = WhisperModel(model_size, device="cpu", compute_type="int8")
+        print(f"[stt] faster-whisper '{model_size}' ready on cpu.")
+        return _WHISPER_MODEL
 
 
-async def _acquire_sarvam_ws():
-    global _WARM_SARVAM_WS
-    ws = _WARM_SARVAM_WS
-    _WARM_SARVAM_WS = None
-    if ws is not None:
-        try:
-            if getattr(ws, "close_code", None) is None:
-                asyncio.create_task(_replenish_warm_ws())
-                return ws
-        except Exception:
-            pass
-    ws = await _open_raw_sarvam_ws()
-    asyncio.create_task(_replenish_warm_ws())
-    return ws
-
-
-async def warmup_async_connections() -> None:
-    sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
-    if sarvam_key:
-        try:
-            await asyncio.gather(
-                _replenish_warm_ws(),
-                _get_async_http().post(
-                    "https://api.sarvam.ai/text-to-speech",
-                    headers={"api-subscription-key": sarvam_key},
-                    json={
-                        "text": "હા",
-                        "target_language_code": "gu-IN",
-                        "speaker": "suhani",
-                        "model": "bulbul:v3",
-                        "output_audio_codec": "mp3",
-                        "speech_sample_rate": "24000",
-                        "temperature": 0.72,
-                    },
-                ),
-            )
-        except Exception as exc:
-            print(f"[warmup] Sarvam async warm-up warning: {exc}")
+def preload_models() -> None:
+    """Preload Whisper + English Piper voice at startup so first user turn is fast."""
+    try:
+        _get_whisper_model()
+    except Exception as exc:
+        print(f"[warmup] Whisper preload warning: {exc}")
+    try:
+        _ensure_piper_voice(PIPER_VOICES[("en", "female")])
+    except Exception as exc:
+        print(f"[warmup] Piper preload warning: {exc}")
 
 
 def warmup_connections() -> None:
-    try:
-        c = _get_groq_client()
-        if c:
-            c.chat.completions.create(
-                model="openai/gpt-oss-20b",
-                reasoning_effort="low",
-                messages=[{"role": "user", "content": "ok"}],
-                max_tokens=5,
-            )
-    except Exception as exc:
-        print(f"[warmup] Groq warm-up warning: {exc}")
-    sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
-    if sarvam_key:
+    if is_ollama_reachable(force=True):
         try:
-            # Pre-open TLS socket to api.sarvam.ai on sync client used by STT
-            _get_sync_http().get("https://api.sarvam.ai/", timeout=4.0)
-        except Exception:
-            pass
+            _get_ollama_client().chat.completions.create(
+                model=_ollama_model_name(),
+                messages=[{"role": "user", "content": "ok"}],
+                max_tokens=2,
+            )
+            print(f"[warmup] Local Ollama ready: {_ollama_model_name()}")
+        except Exception as exc:
+            print(f"[warmup] Ollama warm-up warning: {exc}")
+    else:
+        print("[warmup] Local Ollama not reachable; using deterministic DB + rare Gemini fallback if configured.")
 
 
 def detect_language_code(
     text: str, stt_lang_hint: str | None = None, fallback_lang: str | None = None
 ) -> str:
-    # 1. Native Unicode script takes top priority
     if re.search(r"[\u0A80-\u0AFF]", text):
         return "gu"
     if re.search(r"[\u0900-\u097F]", text):
         return "hi"
 
     low = text.lower().strip()
-    # 2. Explicit language switch requests by caller
     if re.search(r"\b(hindi\s+(?:me|mein|mai|batao|bolo)|in\s+hindi|speak\s+hindi)\b", low):
         return "hi"
     if re.search(r"\b(gujarati\s+(?:ma|me|mein|bolo)|in\s+gujarati|speak\s+gujarati)\b", low):
@@ -311,21 +265,18 @@ def detect_language_code(
     if re.search(r"\b(in\s+english|speak\s+english|english\s+please)\b", low):
         return "en"
 
-    # 3. Romanized Gujarati / Gujlish cues
     if re.search(
         r"\b(ketlo|ketlu|ketla|ketli|aaje|kale|atyare|sonano|sonanu|sonani|chhe|che|chho|tamare|tamaru|tamne|maru|mane|kem|shu|su|joiye|jove|bhav|kyare|kyaa|rakho|apso|aapo|nathi|malse|rupiyo|batavo|kemcho|gujarati|saras|barabar|karvu)\b",
         low,
     ):
         return "gu"
 
-    # 4. Romanized Hindi / Hinglish cues
     if re.search(
         r"\b(kya|hai|hain|ka|ki|ke|ko|mein|kitna|kitne|kitni|sone|sona|chandi|aaj|abhi|chahiye|chhahiye|batao|bataiye|batana|boliye|bolo|bhaiya|didi|mera|meri|naam|bilkul|aap|aapke|aapka|aapko|chal|raha|rahi|haan|hanji|nahi|kahan|kidhar|kaise|karna|bhav|rupaye|rupiya|dikhao|dikhaiye|samjhao|thik|accha|namaste|hindi)\b",
         low,
     ):
         return "hi"
 
-    # 5. Trust STT language code when speaker isn't unmistakably grammatical English
     hl = (stt_lang_hint or "").lower()
     pure_en_grammar = bool(
         re.search(
@@ -338,7 +289,6 @@ def detect_language_code(
     if hl.startswith("hi") and not pure_en_grammar:
         return "hi"
 
-    # 6. Ultra-short neutral turns ("ok", "yes", "22K") preserve conversation language
     words = [w for w in re.split(r"\s+", low) if w]
     if len(words) <= 2 and not pure_en_grammar and fallback_lang in {"gu", "hi", "en"}:
         return fallback_lang
@@ -353,70 +303,72 @@ def detect_language_code(
     return fallback_lang if fallback_lang in {"gu", "hi", "en"} else "en"
 
 
+def _decode_audio_to_float32_16k(audio_bytes: bytes) -> np.ndarray:
+    """Decode WAV/MP3/WebM bytes to mono 16kHz float32 numpy array without faster-whisper's metadata_errors av.open bug."""
+    if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                if wf.getsampwidth() == 2 and wf.getnchannels() == 1 and wf.getframerate() == 16000:
+                    pcm = wf.readframes(wf.getnframes())
+                    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        except Exception:
+            pass
+
+    chunks: list[np.ndarray] = []
+    with av.open(io.BytesIO(audio_bytes), mode="r") as container:
+        if not container.streams.audio:
+            return np.zeros(0, dtype=np.float32)
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+        for frame in container.decode(audio=0):
+            for rf in resampler.resample(frame):
+                arr = rf.to_ndarray()
+                chunks.append(arr.reshape(-1))
+        for rf in resampler.resample(None):
+            arr = rf.to_ndarray()
+            chunks.append(arr.reshape(-1))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32, copy=False)
+
+
 def transcribe_audio_bytes(
     audio_bytes: bytes, filename: str = "caller.wav", language_hint: str = "auto"
 ) -> tuple[str, str, int, str]:
-    """Use Sarvam AI saarika:v2.5 (~220-500ms) for WAV/MP3 with Groq Whisper Turbo fallback."""
+    """Fast local Faster-Whisper STT with greedy beam=1 decoding."""
     t0 = time.perf_counter()
-    sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
-    ext = Path(filename).suffix.lower()
-
-    if sarvam_key and ext in {".wav", ".mp3"}:
-        lang_param = SARVAM_LANG_MAP.get(language_hint, "unknown")
-        mime = "audio/wav" if ext == ".wav" else "audio/mpeg"
-        try:
-            r = _get_sync_http().post(
-                "https://api.sarvam.ai/speech-to-text",
-                headers={"api-subscription-key": sarvam_key},
-                files={"file": (filename, audio_bytes, mime)},
-                data={"model": "saarika:v2.5", "language_code": lang_param},
-            )
-            if r.status_code == 200:
-                data = r.json()
-                text = (data.get("transcript") or "").strip()
-                lang_code = detect_language_code(text, data.get("language_code"))
-                return text, lang_code, int((time.perf_counter() - t0) * 1000), "sarvam"
-            print(f"[stt] Sarvam HTTP {r.status_code}: {r.text[:160]}")
-        except Exception as exc:
-            print(f"[stt] Sarvam fallback triggered: {exc}")
-
-    # Fallback: Groq whisper-large-v3-turbo (supports webm/opus natively)
-    client = _get_groq_client()
-    if not client:
-        raise RuntimeError("Neither Sarvam STT nor Groq STT succeeded.")
-    resp = client.audio.transcriptions.create(
-        file=(filename, audio_bytes),
-        model="whisper-large-v3-turbo",
-        response_format="verbose_json",
-        temperature=0.0,
-        prompt="Shashvat Jewels, Classic Grown Diamonds, 24K, 22K, 18K, gold rate, diamond ring, R4862-S.",
-    )
-    text = (getattr(resp, "text", None) or "").strip()
-    lang_code = detect_language_code(text, getattr(resp, "language", None))
-    return text, lang_code, int((time.perf_counter() - t0) * 1000), "groq"
+    audio_arr = _decode_audio_to_float32_16k(audio_bytes)
+    if audio_arr.size < 1600:
+        return "", "en", int((time.perf_counter() - t0) * 1000), "faster-whisper"
+    lang_map = {"en": "en", "hi": "hi", "hinglish": "hi", "gu": "gu"}
+    lang_arg = lang_map.get(language_hint)
+    transcribe_kwargs = {
+        "language": lang_arg,
+        "beam_size": 1,
+        "best_of": 1,
+        "vad_filter": False,
+        "condition_on_previous_text": False,
+        "initial_prompt": "Shashvat Jewels, Classic Grown Diamonds, 24K, 22K, 18K, gold rate, diamond ring, R4862-S.",
+    }
+    try:
+        model = _get_whisper_model()
+        segments, info = model.transcribe(audio_arr, **transcribe_kwargs)
+        text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+    except RuntimeError as exc:
+        if any(tok in str(exc).lower() for tok in ("cublas", "cuda", "cudnn")):
+            print(f"[stt] Retrying on CPU after CUDA runtime error: {exc}")
+            model = _get_whisper_model(force_cpu=True)
+            segments, info = model.transcribe(audio_arr, **transcribe_kwargs)
+            text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+        else:
+            raise
+    lang_code = detect_language_code(text, getattr(info, "language", None))
+    return text, lang_code, int((time.perf_counter() - t0) * 1000), "faster-whisper"
 
 
 def _execute_tool(
     name: str, args: dict[str, Any], language: str, caller_phone: str, session_id: str = ""
 ) -> tuple[str, str]:
     action = "CONTINUE"
-    if name == "search_website_database":
-        res = website_sync.search_website_database(str(args.get("query", "") or ""), limit=3)
-        return json.dumps(res, ensure_ascii=False), action
-
-    if name == "calculate_gold_or_silver_estimate":
-        res = db.verify_and_calculate_rate(
-            purity_or_metal=str(args.get("metal_or_purity", "") or ""),
-            weight_grams=float(args.get("weight_grams") or 0.0),
-        )
-        calc = res.get("calculation")
-        if calc:
-            est_int = int(round(float(calc["estimated_metal_value_inr"])))
-            calc["exact_inr_amount"] = est_int
-            calc["spoken_gujarati"] = humanize_indian_text(f"₹{est_int}", "gu")
-            calc["spoken_hindi"] = humanize_indian_text(f"₹{est_int}", "hi")
-        return json.dumps(res, ensure_ascii=False), action
-
     if name == "lookup_diamond_inventory":
         carat_val = args.get("carat")
         res = db.lookup_diamond_or_product(
@@ -472,6 +424,153 @@ def _extract_inline_weight_grams(text: str) -> float | None:
     return None
 
 
+_DOMAIN_KEYWORDS_RE = re.compile(
+    r"\b("
+    r"shashvat|classic\s+grown|jewel(?:lery|ry)?|gold|silver|diamond|solitaire|ring|earring|pendant|necklace|bracelet|bangle|"
+    r"carat|karat|24k|22k|18k|14k|999|916|750|purity|gram|tola|gia|igi|cvd|hpht|lab[\s-]?grown|natural|"
+    r"rate|price|cost|quote|estimate|making|gst|discount|wholesale|bulk|custom|size|mount|setting|"
+    r"showroom|store|shop|address|location|surat|icchapore|bhatpore|hira\s+bourse|timing|open|close|hours|sunday|saturday|"
+    r"shipping|delivery|return|exchange|refund|warranty|policy|privacy|terms|exhibition|trade\s+show|"
+    r"book|appointment|visit|callback|call\s+back|manager|munjal|jigar|contact|email|phone|"
+    r"hello|hi|hey|namaste|kem\s*cho|su\s*bhav|sona|sonu|chandi|hira|dagina|viti|haar|kangan|"
+    r"bhav|rupiya|rupaye|keemat|daam|dukaan|milna|aana"
+    r")\b|"
+    r"(સોના|સોનું|ચાંદી|હીરા|દાગીના|વીંટી|ભાવ|શાશ્વત|શોરૂમ|સુરત|સોने|सोना|चांदी|हीरा|हीरे|अंगूठी|गहने|भाव|रेट|शाश्वत|शोरूम|सूरत|नमस्ते)",
+    flags=re.I,
+)
+
+
+def _is_relevant_to_shashvat(
+    user_text: str,
+    website_search_res: dict[str, Any],
+    rate_bundle: dict[str, Any],
+    history: list[dict[str, Any]],
+) -> bool:
+    if website_search_res.get("matching_products") or website_search_res.get("matching_pages"):
+        return True
+    if rate_bundle.get("calculation"):
+        return True
+    if _DOMAIN_KEYWORDS_RE.search(user_text):
+        return True
+    # Allow very short follow-up answers (e.g. caller name, city, "yes", "ok") during an active conversation
+    words = [w for w in re.split(r"\s+", user_text.strip()) if w]
+    if len(words) <= 3 and len(history) >= 2:
+        last_bot = str(history[-1].get("content") or "").lower()
+        if any(k in last_bot for k in ("name", "city", "phone", "address", "number", "appointment", "callback", "नाम", "નામ")):
+            return True
+    return False
+
+
+def _out_of_scope_reply(lang: str) -> str:
+    global _OOS_COUNTER
+    _OOS_COUNTER += 1
+    idx = _OOS_COUNTER % 3
+    if lang == "gu":
+        variants = [
+            "માફ કરશો, હું માત્ર શાશ્વત જ્વેલ્સની વેબસાઇટ, દાગીના, સોના-હીરાના ભાવ અને શોરૂમ અપોઇન્ટમેન્ટ વિશે જ મદદ કરી શકું છું.",
+            "આ વિષય અમારી શાશ્વત જ્વેલ્સની સેવાઓમાં આવતો નથી. તમે રિંગ, સોનાનો ભાવ કે અમારી પોલિસી વિશે પૂછી શકો છો.",
+            "હું ફક્ત shashvatjewels.com ના દાગીના, લાઇવ ભાવ અને શોરૂમ મુલાકાત અંગે જ માહિતી આપી શકું છું.",
+        ]
+        return variants[idx]
+    if lang == "hi":
+        variants = [
+            "माफ कीजिए, मैं केवल शाश्वत ज्वेल्स की वेबसाइट, गहनों, आज के सोने-हीरे के रेट और शोरूम अपॉइंटमेंट में ही मदद कर सकती हूं।",
+            "यह सवाल शाश्वत ज्वेल्स से संबंधित नहीं है। आप हमारे डायमंड ज्वेलरी, गोल्ड रेट या रिटर्न पॉलिसी के बारे में पूछ सकते हैं।",
+            "मैं सिर्फ shashvatjewels.com के प्रोडक्ट्स, लाइव रेट और शोरूम जानकारी के लिए सहायता कर सकती हूं।",
+        ]
+        return variants[idx]
+    variants = [
+        "I can only assist with Shashvat Jewels products, live gold and diamond prices, store policies, and showroom appointments from shashvatjewels.com.",
+        "That topic falls outside Shashvat Jewels. Feel free to ask about our lab-grown diamond jewellery, today's gold rates, or booking a Surat showroom visit.",
+        "I am dedicated to Shashvat Jewels queries only. Would you like today's gold rate, a ring design price, or our return policy?",
+    ]
+    return variants[idx]
+
+
+def _needs_tools(user_text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(book|appointment|callback|schedule|visit|call\s+me|my\s+name|i\s+am|manager|munjal|jigar|transfer|human|wholesale|bulk|solitaire|loose\s+diamond|vvs|vs1|vs2|if\s+clarity|gia|igi)\b|"
+            r"(બુક|અપોઇન્ટમેન્ટ|મળવું|નામ|મુંજલ|જીગર|बुक|अपॉइंटमेंट|नाम|मुंजल|जिगर)",
+            user_text,
+            flags=re.I,
+        )
+    )
+
+
+def _deterministic_db_reply(
+    user_text: str,
+    rate_bundle: dict[str, Any],
+    website_search_res: dict[str, Any],
+    detected_lang: str,
+    store_info: dict[str, str] | None = None,
+) -> str | None:
+    low = user_text.lower()
+    if rate_bundle.get("calculation"):
+        calc = rate_bundle["calculation"]
+        amt = int(round(float(calc["estimated_metal_value_inr"])))
+        if detected_lang == "gu":
+            return f"આજે {calc['weight_grams']} ગ્રામ {calc['purity']} નો ભાવ {amt} રૂપિયા થાય છે, મેકિંગ ચાર્જ અને 3 ટકા જી.એસ.ટી. અલગ રહેશે."
+        if detected_lang == "hi":
+            return f"आज {calc['weight_grams']} ग्राम {calc['purity']} की कीमत {amt} रुपये है, मेकिंग चार्ज और 3 प्रतिशत जी.एस.टी. अलग रहेगा।"
+        return f"Today {calc['weight_grams']}g of {calc['purity']} is ₹{amt} INR, excluding 3% GST and making charges."
+
+    # Pure rate inquiry (no specific jewelry product requested)
+    has_rate_word = any(w in low for w in ("gold", "silver", "rate", "price", "bhav", "24k", "22k", "18k", "14k", "સોના", "સોનું", "ચાંદી", "सोने", "सोना", "चांदी"))
+    has_item_word = any(w in low for w in ("ring", "earring", "pendant", "necklace", "bracelet", "bangle", "solitaire", "r4", "shv", "વીંટી", "अंगूठी"))
+    if has_rate_word and not has_item_word and not (website_search_res.get("matching_products")):
+        rates = {r["metal"]: int(round(float(r["rate_per_gram"]))) for r in rate_bundle.get("all_verified_rates", [])}
+        if rates:
+            if "24" in low:
+                amt = rates.get("gold_24k", 0)
+                if detected_lang == "gu":
+                    return f"આજે 24 કેરેટ સોનાનો ભાવ ₹{amt} પ્રતિ ગ્રામ છે, મેકિંગ ચાર્જ અને 3 ટકા જી.એસ.ટી. અલગ રહેશે."
+                if detected_lang == "hi":
+                    return f"आज 24 कैरेट सोने का रेट ₹{amt} प्रति ग्राम है, मेकिंग चार्ज और 3 प्रतिशत जी.एस.टी. अलग रहेगा।"
+                return f"Today 24K gold is ₹{amt} per gram at Shashvat Jewels, plus making charges and 3% GST."
+            if "22" in low:
+                amt = rates.get("gold_22k", 0)
+                if detected_lang == "gu":
+                    return f"આજે 22 કેરેટ સોનાનો ભાવ ₹{amt} પ્રતિ ગ્રામ છે, મેકિંગ ચાર્જ અને 3 ટકા જી.એસ.ટી. અલગ રહેશે."
+                if detected_lang == "hi":
+                    return f"आज 22 कैरेट सोने का रेट ₹{amt} प्रति ग्राम है, मेकिंग चार्ज और 3 प्रतिशत जी.एस.टी. अलग रहेगा।"
+                return f"Today 22K gold is ₹{amt} per gram at Shashvat Jewels, plus making charges and 3% GST."
+            if "18" in low:
+                amt = rates.get("gold_18k", 0)
+                return f"Today 18K gold is ₹{amt} per gram at Shashvat Jewels, plus making charges and 3% GST."
+            if "silver" in low or "chandi" in low or "ચાંદી" in low or "चांदी" in low:
+                amt = rates.get("silver_999", 0)
+                return f"Today fine silver is ₹{amt} per gram at Shashvat Jewels, plus making charges and 3% GST."
+            if detected_lang == "gu":
+                return f"આજે 24 કેરેટ સોનું ₹{rates.get('gold_24k', 0)}, 22 કેરેટ સોનું ₹{rates.get('gold_22k', 0)}, અને ચાંદી ₹{rates.get('silver_999', 0)} પ્રતિ ગ્રામ છે, મેકિંગ અને 3 ટકા જી.એસ.ટી. અલગ."
+            if detected_lang == "hi":
+                return f"आज 24 कैरेट सोना ₹{rates.get('gold_24k', 0)}, 22 कैरेट सोना ₹{rates.get('gold_22k', 0)}, और चांदी ₹{rates.get('silver_999', 0)} प्रति ग्राम है, मेकिंग और 3 प्रतिशत जी.एस.टी. अलग।"
+            return (
+                f"Today's Shashvat Jewels rates are 24K gold ₹{rates.get('gold_24k', 0)} per gram, "
+                f"22K gold ₹{rates.get('gold_22k', 0)} per gram, and silver ₹{rates.get('silver_999', 0)} per gram, plus making charges and 3% GST."
+            )
+
+    if store_info and any(w in low for w in ("address", "location", "where", "surat", "timing", "open", "hours", "contact", "સરનામું", "સમય", "पता", "समय")):
+        return f"Our Surat showroom is at {store_info.get('address')}, open {store_info.get('timings')}."
+
+    prods = website_search_res.get("matching_products") or []
+    if prods and any(re.search(r"\b[a-z]{1,4}\d{2,5}", low) or w in low for w in ("price", "cost", "how much", "rate", "કિંમત", "ભાવ", "कीमत", "रेट")):
+        p = prods[0]
+        if detected_lang == "gu":
+            return f"{p['title']} ({p['item_code']}) {p['metal']} માં અંદાજે ₹{p['retail_price_inr']} રૂપિયા છે, મેકિંગ ચાર્જ અને 3 ટકા જી.એસ.ટી. અલગ."
+        if detected_lang == "hi":
+            return f"{p['title']} ({p['item_code']}) {p['metal']} में लगभग ₹{p['retail_price_inr']} रुपये है, मेकिंग चार्ज और 3 प्रतिशत जी.एस.टी. अलग रहेगा।"
+        return f"{p['title']} ({p['item_code']}) in {p['metal']} is approximately ₹{p['retail_price_inr']} INR, plus making charges and 3% GST."
+
+    if any(w in low for w in ("hello", "hi", "hey", "namaste", "kem cho", "नमस्ते")) and len(low.split()) <= 4:
+        if detected_lang == "gu":
+            return "નમસ્તે! શાશ્વત જ્વેલ્સમાં આપનું સ્વાગત છે. આજે સોના-હીરાના ભાવ કે દાગીના વિશે કેવી રીતે મદદ કરું?"
+        if detected_lang == "hi":
+            return "नमस्ते! शाश्वत ज्वेल्स में आपका स्वागत है। आज सोने-हीरे के रेट या गहनों के बारे में मैं आपकी क्या मदद करूं?"
+        return "Namaste! Welcome to Shashvat Jewels. How can I help you with our jewellery or today's gold rates?"
+    return None
+
+
 def generate_reply(
     history: list[dict[str, Any]],
     user_text: str,
@@ -487,23 +586,10 @@ def generate_reply(
             break
     hint_param = None if language_hint in ("auto", "", None) else language_hint
     detected_lang = detect_language_code(user_text, stt_lang_hint=hint_param, fallback_lang=last_assistant_lang)
-    if language_hint not in ("auto", "", None) and language_hint != detected_lang and len(user_text.split()) > 2:
-        # Caller explicitly used clear script/words of a new language mid-call -> honor the switch immediately!
-        pass
-    elif language_hint not in ("auto", "", None) and not re.search(r"[\u0900-\u0AFF]", user_text):
+    if language_hint not in ("auto", "", None) and not re.search(r"[\u0900-\u0AFF]", user_text) and len(user_text.split()) <= 2:
         detected_lang = detect_language_code(user_text, stt_lang_hint=language_hint, fallback_lang=language_hint)
-    store_info = db.get_store_info()
-    inline_grams = _extract_inline_weight_grams(user_text)
-    rate_bundle = db.verify_and_calculate_rate(
-        purity_or_metal=user_text if inline_grams else "",
-        weight_grams=inline_grams,
-    )
-    if rate_bundle.get("calculation"):
-        est_int = int(round(float(rate_bundle["calculation"]["estimated_metal_value_inr"])))
-        rate_bundle["calculation"]["spoken_gujarati"] = humanize_indian_text(f"₹{est_int}", "gu")
-        rate_bundle["calculation"]["spoken_hindi"] = humanize_indian_text(f"₹{est_int}", "hi")
 
-    # Instant 0ms fast-path for pure thank-you / bye closings (avoids any LLM round-trip)
+    # 1. Instant 0ms thank-you / bye closings
     low_clean = re.sub(r"[.!?\s,]+", " ", user_text.lower()).strip()
     if low_clean in {"thank you", "thanks", "thanks a lot", "ok thank you", "okay thank you", "bye", "goodbye"}:
         return {
@@ -521,7 +607,7 @@ def generate_reply(
             "action": "CONTINUE",
             "llm_ms": 0,
         }
-    if low_clean in {"धन्यवाद", "शुक्रिया", "dhanyawad", "shukriya", "thoda"}:
+    if low_clean in {"धन्यवाद", "शुक्रिया", "dhanyawad", "shukriya"}:
         return {
             "reply": "धन्यवाद! शाश्वत ज्वेल्स में कॉल करने के लिए आपका बहुत-बहुत शुक्रिया।",
             "language": "hi",
@@ -530,14 +616,54 @@ def generate_reply(
             "llm_ms": 0,
         }
 
+    # 2. Fast (<1ms) website dataset + rate retrieval
+    store_info = db.get_store_info()
+    inline_grams = _extract_inline_weight_grams(user_text)
+    rate_bundle = db.verify_and_calculate_rate(
+        purity_or_metal=user_text if inline_grams else "",
+        weight_grams=inline_grams,
+    )
+    if rate_bundle.get("calculation"):
+        est_int = int(round(float(rate_bundle["calculation"]["estimated_metal_value_inr"])))
+        rate_bundle["calculation"]["spoken_gujarati"] = humanize_indian_text(f"₹{est_int}", "gu")
+        rate_bundle["calculation"]["spoken_hindi"] = humanize_indian_text(f"₹{est_int}", "hi")
+
     search_query = user_text
     if len(user_text.split()) <= 3 and history:
         prev_users = [m["content"] for m in history[-4:] if m.get("role") == "user"]
         if prev_users:
             search_query = f"{prev_users[-1]} {user_text}"
     website_search_res = website_sync.search_website_database(search_query, limit=3)
-    website_stats = website_sync.get_website_sync_stats()
 
+    # 3. Strict shashvatjewels.com dataset scope guard (<1ms polite varied deflection)
+    if not _is_relevant_to_shashvat(user_text, website_search_res, rate_bundle, history):
+        reply_oos = humanize_indian_text(_out_of_scope_reply(detected_lang), detected_lang)
+        return {
+            "reply": reply_oos,
+            "language": detected_lang,
+            "tools_used": ["scope_guard"],
+            "action": "CONTINUE",
+            "llm_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    use_tools = _needs_tools(user_text)
+
+    # 4. Ultra-fast (<2ms) deterministic answer for exact rates, calculations, SKUs, store info, and greetings
+    if not use_tools:
+        det_fast = _deterministic_db_reply(
+            user_text, rate_bundle, website_search_res, detected_lang, store_info=store_info
+        )
+        if det_fast:
+            det_clean = humanize_indian_text(det_fast, detected_lang)
+            return {
+                "reply": det_clean,
+                "language": detected_lang,
+                "tools_used": ["shashvatjewels_db", "fast_dataset_match"],
+                "action": "CONTINUE",
+                "llm_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+    website_stats = website_sync.get_website_sync_stats()
     sys_prompt = build_system_prompt(
         store_info=store_info,
         rate_bundle=rate_bundle,
@@ -551,15 +677,15 @@ def generate_reply(
     messages.extend(history[-4:])
     messages.append({"role": "user", "content": user_text})
 
-    groq_client = _get_groq_client()
+    ollama_up = is_ollama_reachable()
+    ollama_client = _get_ollama_client()
+    ollama_models = [m for m in [_ollama_model_name(), os.environ.get("OLLAMA_FALLBACK_MODEL", "").strip()] if m]
     gemini_client = _get_gemini_client()
-    env_model = os.environ.get("GROQ_LLM_MODEL", "").strip()
-    groq_models = [m for m in [env_model, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"] if m]
 
     tools_used: list[str] = ["shashvatjewels_db"]
     final_action = "CONTINUE"
 
-    def _flatten_for_gemini(req_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _flatten_messages(req_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         clean_msgs: list[dict[str, Any]] = []
         for m in req_messages:
             role = m.get("role", "user")
@@ -575,7 +701,6 @@ def generate_reply(
         s = (text or "").strip()
         if not s:
             return True
-        # Catch token-collapse loops like '...... Oops! Sorry ... We ... We ...'
         if len(re.findall(r"\.\.+", s)) >= 3 or s.count(".") > max(10, int(len(s) * 0.2)):
             return True
         if re.search(r"(\b\w{1,8}\b)(?:[\s.,…!?;:]+\1){3,}", s, flags=re.I):
@@ -598,56 +723,73 @@ def generate_reply(
 
     def _call_llm(req_messages: list[dict[str, Any]]):
         last_err: Exception | None = None
-        if groq_client:
-            for m in groq_models:
+        # 1. Local Open-Source Small LLM (Ollama)
+        if ollama_up:
+            for m in ollama_models:
                 try:
                     kwargs: dict[str, Any] = {
                         "model": m,
-                        "messages": req_messages,
-                        "tools": ACTION_TOOLS_SCHEMA,
-                        "tool_choice": "auto",
-                        "temperature": 0.25,
-                        "max_tokens": 512,
+                        "messages": req_messages if use_tools else _flatten_messages(req_messages),
+                        "temperature": 0.2,
+                        "max_tokens": 110,
                     }
-                    if "gpt-oss" in m:
-                        kwargs["reasoning_effort"] = "low"
-                        kwargs["frequency_penalty"] = 0.30
-                    comp = groq_client.chat.completions.create(**kwargs)
+                    if use_tools:
+                        kwargs["tools"] = ACTION_TOOLS_SCHEMA
+                        kwargs["tool_choice"] = "auto"
+                    comp = ollama_client.chat.completions.create(**kwargs)
                     if _valid_completion(comp):
+                        tools_used.append(f"ollama:{m}")
                         return comp
-                    last_err = RuntimeError(f"{m} returned empty/degenerate completion")
+                    last_err = RuntimeError(f"Ollama {m} returned empty/degenerate completion")
                 except Exception as exc:
                     last_err = exc
+                    if use_tools:
+                        try:
+                            comp = ollama_client.chat.completions.create(
+                                model=m,
+                                messages=_flatten_messages(req_messages),
+                                temperature=0.2,
+                                max_tokens=110,
+                            )
+                            if _valid_completion(comp):
+                                tools_used.append(f"ollama:{m}")
+                                return comp
+                        except Exception as exc2:
+                            last_err = exc2
+
+        # 2. Fast deterministic answer before touching Gemini if we already have an exact DB hit and Ollama is down
+        if not ollama_up and not use_tools:
+            det = _deterministic_db_reply(
+                user_text, rate_bundle, website_search_res, detected_lang, store_info=store_info
+            )
+            if det:
+                raise RuntimeError("use_deterministic_fastpath")
+
+        # 3. Rare-case Gemini API Brain Fallback (only if local Ollama failed/offline)
         if gemini_client:
+            g_model = _gemini_model_name()
             try:
-                comp = gemini_client.chat.completions.create(
-                    model="gemini-3.5-flash-lite",
-                    messages=_flatten_for_gemini(req_messages),
-                    tools=ACTION_TOOLS_SCHEMA,
-                    tool_choice="auto",
-                    temperature=0.25,
-                    max_tokens=512,
-                )
+                kwargs_g: dict[str, Any] = {
+                    "model": g_model,
+                    "messages": _flatten_messages(req_messages),
+                    "temperature": 0.2,
+                    "max_tokens": 140,
+                }
+                if use_tools:
+                    kwargs_g["tools"] = ACTION_TOOLS_SCHEMA
+                    kwargs_g["tool_choice"] = "auto"
+                comp = gemini_client.chat.completions.create(**kwargs_g)
                 if _valid_completion(comp):
+                    tools_used.append(f"gemini_fallback:{g_model}")
                     return comp
             except Exception as exc:
                 last_err = exc
-                try:
-                    comp = gemini_client.chat.completions.create(
-                        model="gemini-3.5-flash-lite",
-                        messages=_flatten_for_gemini(req_messages),
-                        temperature=0.25,
-                        max_tokens=512,
-                    )
-                    if _valid_completion(comp):
-                        return comp
-                except Exception as exc2:
-                    last_err = exc2
-        raise last_err if last_err else RuntimeError("No LLM API available")
+
+        raise last_err if last_err else RuntimeError("No local Ollama or Gemini API available")
 
     reply_text = ""
     try:
-        for _ in range(3):
+        for _ in range(2):
             completion = _call_llm(messages)
             msg = completion.choices[0].message
             tool_calls = getattr(msg, "tool_calls", None)
@@ -689,23 +831,28 @@ def generate_reply(
                 else "Sure, let me connect you with Munjal or Jigar from our team."
             )
     except Exception as exc:
-        print(f"[llm] fallback after error: {exc}")
+        if str(exc) != "use_deterministic_fastpath":
+            print(f"[llm] fallback after error: {exc}")
         if final_action == "MEETING_OR_CALLBACK_BOOKED":
             reply_text = "Your callback request has been saved. Our team will reach out shortly."
         else:
-            reply_text = "Sure, let me connect you with Munjal or Jigar from our team at Shashvat Jewels."
+            reply_text = (
+                _deterministic_db_reply(
+                    user_text, rate_bundle, website_search_res, detected_lang, store_info=store_info
+                )
+                or _out_of_scope_reply(detected_lang)
+            )
 
     reply_no_think = re.sub(r"<think>.*?</think>", "", reply_text, flags=re.S)
     reply_clean = re.sub(r"[*_`#]+", "", reply_no_think).strip()
     if _is_degenerate_reply(reply_clean):
         reply_clean = (
-            "Your appointment details are updated and saved. Our team will reach out to you shortly."
-            if final_action == "MEETING_OR_CALLBACK_BOOKED"
-            else "Sure, let me connect you with Munjal or Jigar from Shashvat Jewels."
+            _deterministic_db_reply(
+                user_text, rate_bundle, website_search_res, detected_lang, store_info=store_info
+            )
+            or _out_of_scope_reply(detected_lang)
         )
     reply_lang = detect_language_code(reply_clean, detected_lang)
-    # Humanize ₹, %, karats, and Indian numbers into authentic desi spoken words
-    # so the visible chat bubble AND Sarvam spoken audio match 100% identically.
     reply_clean = humanize_indian_text(reply_clean, reply_lang)
     llm_ms = int((time.perf_counter() - t0) * 1000)
 
@@ -718,284 +865,169 @@ def generate_reply(
     }
 
 
-_DEVANAGARI_SPECIAL = {
-    0x0904: 0x0A85,
-    0x090E: 0x0A8F,
-    0x0912: 0x0A93,
-    0x0929: 0x0AA8,
-    0x0931: 0x0AB0,
-    0x0934: 0x0AB3,
-    0x093C: None,
-    0x0946: 0x0AC7,
-    0x094A: 0x0ACB,
-    0x0964: ord("."),
-    0x0965: ord("."),
-}
-
-
-def _devanagari_to_gujarati_phonetic(text: str) -> str:
-    out: list[str] = []
-    for ch in text:
-        cp = ord(ch)
-        if cp in _DEVANAGARI_SPECIAL:
-            mapped = _DEVANAGARI_SPECIAL[cp]
-            if mapped:
-                out.append(chr(mapped))
-        elif 0x0901 <= cp <= 0x094D or 0x0966 <= cp <= 0x096F:
-            out.append(chr(cp + 0x0180))
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def _normalize_for_speech(text: str, lang: str, for_gujarati_voice: bool = False) -> str:
+def _normalize_for_speech(text: str, lang: str) -> str:
     spoken = humanize_indian_text(text, lang)
     if lang == "en":
-        # Read 6-digit Indian pincode cleanly in pairs/digits instead of 3 lakh 94 thousand
         spoken = re.sub(r"\b(\d{3})(\d{3})\b", r"\1 \2", spoken)
-    if lang in ("hi", "hinglish") and for_gujarati_voice:
-        spoken = _devanagari_to_gujarati_phonetic(spoken)
     return spoken
 
 
-_SARVAM_CHUNK_CACHE: dict[tuple[str, str, str], bytes] = {}
+def _ensure_piper_voice(voice_id: str):
+    if voice_id in _PIPER_VOICE_CACHE:
+        return _PIPER_VOICE_CACHE[voice_id]
+
+    with _PIPER_LOCK:
+        if voice_id in _PIPER_VOICE_CACHE:
+            return _PIPER_VOICE_CACHE[voice_id]
+
+        PIPER_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        onnx_path = PIPER_MODELS_DIR / f"{voice_id}.onnx"
+        json_path = PIPER_MODELS_DIR / f"{voice_id}.onnx.json"
+
+        if not onnx_path.exists() or not json_path.exists():
+            locale, speaker, quality = voice_id.split("-", 2)
+            lang_family = locale.split("_", 1)[0]
+            base_hf = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/{lang_family}/{locale}/{speaker}/{quality}"
+            print(f"[tts] Downloading open-source Piper voice '{voice_id}'...")
+            with httpx.Client(timeout=90.0, follow_redirects=True) as client:
+                if not json_path.exists():
+                    rj = client.get(f"{base_hf}/{voice_id}.onnx.json")
+                    rj.raise_for_status()
+                    json_path.write_bytes(rj.content)
+                if not onnx_path.exists():
+                    ro = client.get(f"{base_hf}/{voice_id}.onnx")
+                    ro.raise_for_status()
+                    onnx_path.write_bytes(ro.content)
+
+        from piper import PiperVoice
+
+        voice = PiperVoice.load(str(onnx_path))
+        _PIPER_VOICE_CACHE[voice_id] = voice
+        return voice
 
 
-def _split_speech_chunks(text: str) -> list[str]:
-    """Split reply into natural punctuation-bounded phrases for low-TTFB parallel TTS."""
-    clean = re.sub(r"\s+", " ", text or "").strip()
-    if len(clean) <= 45:
-        return [clean] if clean else []
-
-    raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", clean) if s.strip()]
-    chunks: list[str] = []
-    for sent in raw_sentences:
-        if len(sent) <= 52:
-            chunks.append(sent)
-            continue
-        clauses = [c.strip() for c in re.split(r"(?<=[,;—:])\s+", sent) if c.strip()]
-        buf = ""
-        for cl in clauses:
-            candidate = f"{buf} {cl}".strip() if buf else cl
-            if buf and len(candidate) > 52:
-                chunks.append(buf)
-                buf = cl
-            else:
-                buf = candidate
-        if buf:
-            chunks.append(buf)
-    return chunks or [clean]
+def _wav_bytes_to_mp3(wav_bytes: bytes) -> bytes:
+    in_buf = io.BytesIO(wav_bytes)
+    out_buf = io.BytesIO()
+    with av.open(in_buf, format="wav") as in_c, av.open(out_buf, mode="w", format="mp3") as out_c:
+        in_stream = in_c.streams.audio[0]
+        out_stream = out_c.add_stream("libmp3lame", rate=24000)
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+        for frame in in_c.decode(in_stream):
+            for rf in resampler.resample(frame):
+                for pkt in out_stream.encode(rf):
+                    out_c.mux(pkt)
+        for rf in resampler.resample(None):
+            for pkt in out_stream.encode(rf):
+                out_c.mux(pkt)
+        for pkt in out_stream.encode(None):
+            out_c.mux(pkt)
+    return out_buf.getvalue()
 
 
-async def _synthesize_sarvam_mp3(text: str, lang: str, voice_style: str) -> bytes:
-    sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
-    if not sarvam_key:
-        raise RuntimeError("SARVAM_API_KEY not configured")
-    lang_norm = detect_language_code(text, lang)
-    target_lc = SARVAM_LANG_MAP.get(lang_norm, "en-IN")
-    speaker = SARVAM_SPEAKERS.get(voice_style, "ishita")
-    spoken = _normalize_for_speech(text, lang_norm, for_gujarati_voice=False)[:480]
+def _audio_bytes_to_pcm8k(audio_bytes: bytes, src_format: str) -> bytes:
+    in_buf = io.BytesIO(audio_bytes)
+    out = bytearray()
+    with av.open(in_buf, format=src_format) as in_c:
+        in_stream = in_c.streams.audio[0]
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=8000)
+        for frame in in_c.decode(in_stream):
+            for rf in resampler.resample(frame):
+                out.extend(bytes(rf.planes[0]))
+    return bytes(out)
 
-    cache_key = (speaker, target_lc, spoken)
-    if cache_key in _SARVAM_CHUNK_CACHE:
-        return _SARVAM_CHUNK_CACHE[cache_key]
 
-    r = await _get_async_http().post(
-        "https://api.sarvam.ai/text-to-speech",
-        headers={"api-subscription-key": sarvam_key},
-        json={
-            "text": spoken,
-            "target_language_code": target_lc,
-            "speaker": speaker,
-            "model": "bulbul:v3",
-            "output_audio_codec": "mp3",
-            "speech_sample_rate": "24000",
-            "temperature": 0.72,
-            "pace": 1.04,
-            "enable_preprocessing": True,
-        },
+def _synthesize_piper_wav_sync(text: str, lang_norm: str, gender: str) -> bytes:
+    key = ("hi" if lang_norm in ("hi", "hinglish") else "en", gender)
+    voice_id = PIPER_VOICES.get(key, PIPER_VOICES[("en", "female")])
+    voice = _ensure_piper_voice(voice_id)
+    import wave
+
+    wav_io = io.BytesIO()
+    with wave.open(wav_io, "wb") as wf:
+        voice.synthesize_wav(text, wf)
+    return wav_io.getvalue()
+
+
+async def _synthesize_edge_mp3(text: str, lang_norm: str, gender: str) -> bytes:
+    cfg = EDGE_VOICES.get(gender, EDGE_VOICES["female"])
+    spoken = _normalize_for_speech(text, lang_norm)
+    connector = aiohttp.TCPConnector(family=socket.AF_INET)
+    comm = edge_tts.Communicate(
+        spoken, cfg["voice"], rate=cfg["rate"], pitch=cfg["pitch"], connector=connector
     )
-    r.raise_for_status()
-    audios = r.json().get("audios") or []
-    if not audios:
-        raise RuntimeError(f"Sarvam empty audio: {r.text[:160]}")
-    audio_bytes = base64.b64decode(audios[0])
-    if len(_SARVAM_CHUNK_CACHE) >= 128:
-        _SARVAM_CHUNK_CACHE.pop(next(iter(_SARVAM_CHUNK_CACHE)))
-    _SARVAM_CHUNK_CACHE[cache_key] = audio_bytes
-    return audio_bytes
-
-
-async def _synthesize_sarvam_ws_stream(
-    queue: asyncio.Queue[bytes | None],
-    text: str,
-    lang: str,
-    voice_style: str,
-    collected: list[bytes],
-) -> None:
-    lang_norm = detect_language_code(text, lang)
-    target_lc = SARVAM_LANG_MAP.get(lang_norm, "en-IN")
-    speaker = SARVAM_SPEAKERS.get(voice_style, "ishita")
-    spoken = _normalize_for_speech(text, lang_norm, for_gujarati_voice=False)[:480]
-    cache_key = (speaker, target_lc, spoken)
-    if cache_key in _SARVAM_CHUNK_CACHE:
-        data = _SARVAM_CHUNK_CACHE[cache_key]
-        collected.append(data)
-        await queue.put(data)
-        return
-
-    ws = await _acquire_sarvam_ws()
-    if ws is None:
-        raise RuntimeError("SARVAM_API_KEY not configured")
-
-    full_buf = bytearray()
-    try:
-        await ws.send(
-            json.dumps(
-                {
-                    "type": "config",
-                    "data": {
-                        "target_language_code": target_lc,
-                        "speaker": speaker,
-                        "pace": 1.04,
-                        "temperature": 0.72,
-                        "output_audio_codec": "mp3",
-                        "speech_sample_rate": 24000,
-                        "min_buffer_size": 30,
-                        "max_chunk_length": 70,
-                    },
-                }
-            )
-        )
-        await ws.send(json.dumps({"type": "text", "data": {"text": spoken}}))
-        await ws.send(json.dumps({"type": "flush"}))
-        while True:
-            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=8.0))
-            mtype = msg.get("type")
-            if mtype == "audio":
-                chunk = base64.b64decode(msg["data"]["audio"])
-                if chunk:
-                    collected.append(chunk)
-                    full_buf.extend(chunk)
-                    await queue.put(chunk)
-            elif mtype == "event":
-                break
-            elif mtype == "error":
-                raise RuntimeError(f"Sarvam WS error: {msg.get('data')}")
-    finally:
-        try:
-            await ws.close()
-        except Exception:
-            pass
-
-    if not full_buf:
-        raise RuntimeError("Sarvam WS yielded 0 bytes")
-    if len(_SARVAM_CHUNK_CACHE) >= 128:
-        _SARVAM_CHUNK_CACHE.pop(next(iter(_SARVAM_CHUNK_CACHE)))
-    _SARVAM_CHUNK_CACHE[cache_key] = bytes(full_buf)
+    parts: list[bytes] = []
+    async for chunk in comm.stream():
+        if chunk["type"] == "audio":
+            parts.append(chunk["data"])
+    return b"".join(parts)
 
 
 async def synthesize_pcm8k_for_exotel(text: str, lang: str, voice_style: str = "female") -> bytes:
-    """Return raw 8kHz linear16 PCM (headerless) for Exotel bidirectional media streaming."""
-    sarvam_key = os.environ.get("SARVAM_API_KEY", "").strip()
-    if not sarvam_key:
-        return b""
     lang_norm = detect_language_code(text, lang)
-    target_lc = SARVAM_LANG_MAP.get(lang_norm, "en-IN")
-    speaker = SARVAM_SPEAKERS.get(voice_style, "ishita")
-    spoken = _normalize_for_speech(text, lang_norm, for_gujarati_voice=False)[:480]
-    r = await _get_async_http().post(
-        "https://api.sarvam.ai/text-to-speech",
-        headers={"api-subscription-key": sarvam_key},
-        json={
-            "text": spoken,
-            "target_language_code": target_lc,
-            "speaker": speaker,
-            "model": "bulbul:v3",
-            "output_audio_codec": "linear16",
-            "speech_sample_rate": "8000",
-            "temperature": 0.72,
-            "pace": 1.04,
-            "enable_preprocessing": True,
-        },
-    )
-    r.raise_for_status()
-    audios = r.json().get("audios") or []
-    return base64.b64decode(audios[0]) if audios else b""
-
-
-async def synthesize_fast_tts(text: str, language: str = "en") -> bytes:
-    lang_norm = detect_language_code(text, language)
-    tl = "gu" if lang_norm == "gu" else "hi" if lang_norm in ("hi", "hinglish") else "en-IN"
+    gender = "male" if voice_style in ("male", "shubh") else "female"
     spoken = _normalize_for_speech(text, lang_norm)
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", spoken) if s.strip()]
-    client = _get_async_http()
-    parts: list[bytes] = []
-    for sent in sentences:
-        r = await client.get(
-            "https://translate.google.com/translate_tts",
-            params={"ie": "UTF-8", "client": "tw-ob", "tl": tl, "q": sent[:195]},
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
-        r.raise_for_status()
-        parts.append(r.content)
-    return b"".join(parts)
+    if lang_norm != "gu":
+        try:
+            wav_bytes = await asyncio.to_thread(_synthesize_piper_wav_sync, spoken, lang_norm, gender)
+            return await asyncio.to_thread(_audio_bytes_to_pcm8k, wav_bytes, "wav")
+        except Exception as exc:
+            print(f"[tts] Piper 8kHz fallback to Edge-TTS: {exc}")
+    mp3_bytes = await _synthesize_edge_mp3(text, lang_norm, gender)
+    return await asyncio.to_thread(_audio_bytes_to_pcm8k, mp3_bytes, "mp3")
 
 
 async def produce_tts_to_queue(
     queue: asyncio.Queue[bytes | None],
     text: str,
     language: str,
-    tts_mode: str = "sarvam",
+    tts_mode: str = "auto",
     voice_style: str = "female",
     cache_path: Path | None = None,
     on_complete: Any = None,
 ) -> None:
-    """Produce audio chunks eagerly using parallel Sarvam Bulbul v3 phrases, Edge-TTS, or Fast Cloud."""
     collected: list[bytes] = []
+    lang_norm = detect_language_code(text, language)
+    gender = "male" if voice_style in ("male", "shubh") else "female"
+    spoken = _normalize_for_speech(text, lang_norm)
+    cache_key = (tts_mode, f"{lang_norm}:{gender}", spoken)
+
     try:
-        effective_mode = tts_mode
-        if effective_mode == "sarvam" and not os.environ.get("SARVAM_API_KEY", "").strip():
-            effective_mode = "warm"
-
-        if effective_mode == "sarvam":
-            try:
-                await _synthesize_sarvam_ws_stream(queue, text, language, voice_style, collected)
-                return
-            except Exception as exc:
-                print(f"[tts] Sarvam WS -> REST fallback: {exc}")
-                try:
-                    chunks = _split_speech_chunks(text)
-                    tasks = [
-                        asyncio.create_task(_synthesize_sarvam_mp3(ch, language, voice_style))
-                        for ch in chunks
-                    ]
-                    for task in tasks:
-                        data = await task
-                        collected.append(data)
-                        await queue.put(data)
-                    return
-                except Exception as exc2:
-                    print(f"[tts] Sarvam REST -> Edge-TTS fallback: {exc2}")
-                    effective_mode = "warm"
-
-        if effective_mode == "fast":
-            data = await synthesize_fast_tts(text, language)
+        if cache_key in _TTS_CHUNK_CACHE:
+            data = _TTS_CHUNK_CACHE[cache_key]
             collected.append(data)
             await queue.put(data)
-        else:
-            lang_norm = detect_language_code(text, language)
-            cfg = EDGE_FALLBACK_PRESETS.get(voice_style, EDGE_FALLBACK_PRESETS["female"])
-            spoken = _normalize_for_speech(text, lang_norm, for_gujarati_voice=True)
-            connector = aiohttp.TCPConnector(family=socket.AF_INET)
-            comm = edge_tts.Communicate(
-                spoken, cfg["voice"], rate=cfg["rate"], pitch=cfg["pitch"], connector=connector
-            )
-            async for chunk in comm.stream():
-                if chunk["type"] == "audio":
-                    data = chunk["data"]
-                    collected.append(data)
-                    await queue.put(data)
+            return
+
+        use_piper = tts_mode in ("auto", "piper") and lang_norm != "gu"
+        if use_piper:
+            try:
+                wav_bytes = await asyncio.to_thread(_synthesize_piper_wav_sync, spoken, lang_norm, gender)
+                mp3_bytes = await asyncio.to_thread(_wav_bytes_to_mp3, wav_bytes)
+                if mp3_bytes:
+                    collected.append(mp3_bytes)
+                    await queue.put(mp3_bytes)
+                    if len(_TTS_CHUNK_CACHE) >= 128:
+                        _TTS_CHUNK_CACHE.pop(next(iter(_TTS_CHUNK_CACHE)))
+                    _TTS_CHUNK_CACHE[cache_key] = mp3_bytes
+                    return
+            except Exception as exc:
+                print(f"[tts] Piper -> Edge-TTS fallback: {exc}")
+
+        cfg = EDGE_VOICES.get(gender, EDGE_VOICES["female"])
+        connector = aiohttp.TCPConnector(family=socket.AF_INET)
+        comm = edge_tts.Communicate(
+            spoken, cfg["voice"], rate=cfg["rate"], pitch=cfg["pitch"], connector=connector
+        )
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                data = chunk["data"]
+                collected.append(data)
+                await queue.put(data)
+        if collected:
+            if len(_TTS_CHUNK_CACHE) >= 128:
+                _TTS_CHUNK_CACHE.pop(next(iter(_TTS_CHUNK_CACHE)))
+            _TTS_CHUNK_CACHE[cache_key] = b"".join(collected)
     except Exception as exc:
         print(f"[tts] stream error: {exc}")
     finally:
@@ -1028,7 +1060,7 @@ async def synthesize_speech_mp3(
     language: str = "en",
     out_path: Path | None = None,
     voice_style: str = "female",
-    tts_mode: str = "sarvam",
+    tts_mode: str = "auto",
 ) -> tuple[bytes, int]:
     t0 = time.perf_counter()
     q: asyncio.Queue[bytes | None] = asyncio.Queue()
